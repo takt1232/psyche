@@ -178,7 +178,7 @@ class PositionMathTest {
     }
 
     @Test
-    fun `archived accounts are excluded from totals`() {
+    fun `archived non-zero balances still count in totals`() {
         val archivedCash = cash.copy(
             id = 3,
             name = "Old cash",
@@ -193,8 +193,8 @@ class PositionMathTest {
         )
 
         assertThat(position.accountCount).isEqualTo(1)
-        assertThat(position.moneyCents).isEqualTo(100_000)
-        assertThat(position.netCents).isEqualTo(100_000)
+        assertThat(position.moneyCents).isEqualTo(150_000)
+        assertThat(position.netCents).isEqualTo(150_000)
     }
 
     @Test

@@ -1,6 +1,6 @@
 # Finance Tracker — Build Brief
 
-**Status:** Shaped. Balance pivot built and verified on the Android phone. Version 1.4.0 added the Debts tab, amortization schedules, and an in-progress installment path. Version 1.5.0 adds the Bills tab for recurring subscriptions and payments, with one-tap payment and local due reminders.
+**Status:** Shaped. Balance pivot built and verified on the Android phone. Version 1.4.0 added the Debts tab, amortization schedules, and an in-progress installment path. Version 1.5.0 adds the Bills tab for recurring subscriptions and payments, with one-tap payment and local due reminders. Version 1.6.0 adds the strict ledger: a locked opening anchor, recorded reconciliations, archive guards, revision history, and narrowed bill reversal.
 **Product truth:** [PRODUCT.md](PRODUCT.md)
 **Design system:** [DESIGN.md](DESIGN.md)
 **Surface mode:** Operate
@@ -12,6 +12,16 @@
 **Sketch capture:** `.impeccable/review/sketches/challenger-boarding-pass.png`
 **Reference board:** `.impeccable/mocks/refs/vernacular-ephemera-boarding-pass-and-gate-board.webp`
 **Reference hero:** `.impeccable/mocks/refs/vernacular-ephemera-boarding-pass-and-gate-board-hero.webp`
+
+> **Revision · 25 Nov 2026.** The ledger is now strict about corrections.
+> The opening balance is an anchor: it is editable only before the first
+> entry, then fixed. Reconcile posts a signed adjustment instead of rewriting
+> the anchor. Closing an account, debt, or goal requires a zero balance; a
+> debt write-off or goal release records the move. Income can only land in
+> cash or bank accounts. Edits and deletes older than 24 hours require a
+> reason and leave a revision; bill payments are reversed from the bill. Room
+> version 8 adds the lock, revisions, goal-release, and recurring-payment
+> fields.
 
 > **Revision · 23 Nov 2026.** Recurring bills are now first-class. The Bills
 > tab stores subscriptions and weekly, monthly, yearly, or custom payments.
@@ -122,7 +132,7 @@
 
 ## 7. Constraints and open decisions
 
-- **Persistence:** Room is required; the database is local-only. Version 5 adds `debt_terms` and `ledger_entries.interestCents`; version 6 adds `debt_terms.downPaymentCents`; version 7 adds `recurring_payments` and `ledger_entries.recurringPaymentId`. Accounts, entries, goals, one-tap actions, and settings are preserved. Version 4 dropped the retired budget/allocation tables.
+- **Persistence:** Room is required; the database is local-only. Version 5 adds `debt_terms` and `ledger_entries.interestCents`; version 6 adds `debt_terms.downPaymentCents`; version 7 adds `recurring_payments` and `ledger_entries.recurringPaymentId`; version 8 adds `accounts.openingLocked`, `ledger_entries.fromGoalId` and `recurringDueAt`, and `entry_revisions`. Accounts, entries, goals, one-tap actions, and settings are preserved. Version 4 dropped the retired budget/allocation tables.
 - **Reminders:** WorkManager runs one local daily check. Android 13+ needs `POST_NOTIFICATIONS`; declining leaves the in-app due states intact. No network permission and no auto-posting.
 - **Widget:** a RemoteViews home-screen widget with the net position and four preset buttons; taps are handled by a manifest broadcast receiver that logs through the repository. The widget itself needs no notification permission and no ongoing notification; the FAB is the fallback. Quick actions only reference cash, bank, or card accounts.
 - **Theme:** dynamic color disabled in favor of the fixed palette; dark is the primary composition, light is the day-terminal variant.

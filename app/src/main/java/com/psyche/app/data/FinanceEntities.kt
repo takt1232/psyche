@@ -16,6 +16,7 @@ data class AccountEntity(
     val sortOrder: Int,
     val archived: Boolean,
     @ColumnInfo(defaultValue = "0") val isDefault: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val openingLocked: Boolean = false,
 )
 
 @Entity(tableName = "categories")
@@ -33,6 +34,7 @@ data class CategoryEntity(
         Index("accountId"),
         Index("categoryId"),
         Index("goalId"),
+        Index("fromGoalId"),
         Index("recurringPaymentId"),
     ],
 )
@@ -50,6 +52,49 @@ data class LedgerEntryEntity(
     val needsAttention: Boolean,
     @ColumnInfo(defaultValue = "0") val interestCents: Long = 0,
     val recurringPaymentId: Long? = null,
+    /** Set when a goal releases money back into an account. */
+    val fromGoalId: Long? = null,
+    /** The bill cycle this payment covered, so a reversal can restore it. */
+    val recurringDueAt: Long? = null,
+)
+
+/**
+ * Append-only history for edits, deletes, and restores. A revision keeps the
+ * before/after money fields so a corrected record can never disappear.
+ */
+@Entity(
+    tableName = "entry_revisions",
+    indices = [
+        Index("entryId"),
+        Index("changedAt"),
+    ],
+)
+data class EntryRevisionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val entryId: Long,
+    val action: String,
+    val reason: String?,
+    val changedAt: Long,
+    val beforeType: String?,
+    val beforeAmountCents: Long?,
+    val beforeInterestCents: Long?,
+    val beforeAccountId: Long?,
+    val beforeTransferAccountId: Long?,
+    val beforeGoalId: Long?,
+    val beforeFromGoalId: Long?,
+    val beforeCategoryId: Long?,
+    val beforeDescription: String?,
+    val beforeOccurredAt: Long?,
+    val afterType: String?,
+    val afterAmountCents: Long?,
+    val afterInterestCents: Long?,
+    val afterAccountId: Long?,
+    val afterTransferAccountId: Long?,
+    val afterGoalId: Long?,
+    val afterFromGoalId: Long?,
+    val afterCategoryId: Long?,
+    val afterDescription: String?,
+    val afterOccurredAt: Long?,
 )
 
 /**

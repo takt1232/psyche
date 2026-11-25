@@ -61,6 +61,7 @@ fun DebtDetailScreen(
     onCollect: () -> Unit,
     onEdit: () -> Unit,
     onArchive: () -> Unit,
+    onWriteOff: () -> Unit,
     onRestore: () -> Unit,
 ) {
     val palette = LocalPsychePalette.current
@@ -373,16 +374,34 @@ fun DebtDetailScreen(
             item {
                 Spacer(Modifier.height(24.dp))
                 if (!summary.account.archived) {
-                    DangerAction(
-                        text = "Archive debt",
-                        onClick = onArchive,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    MonoText(
-                        text = "ARCHIVING REMOVES IT FROM THE PASS AND SCHEDULE. THE RECORD STAYS.",
-                        color = palette.faint,
-                        style = PassType.monoMicro.copy(fontSize = 7.sp),
-                    )
+                    if (summary.balanceCents > 0L) {
+                        DangerAction(
+                            text = "Write off remaining",
+                            onClick = onWriteOff,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        MonoText(
+                            text = if (summary.isReceivable) {
+                                "WRITING OFF CLEARS THE UNCOLLECTED BALANCE AND CLOSES IT. THE ADJUSTMENT STAYS IN THE RECORD."
+                            } else {
+                                "WRITING OFF CLEARS THE REMAINING DEBT AND CLOSES IT. YOUR NET POSITION RISES BY THE AMOUNT FORGIVEN."
+                            },
+                            color = palette.faint,
+                            style = PassType.monoMicro.copy(fontSize = 7.sp),
+                            maxLines = 3,
+                        )
+                    } else {
+                        DangerAction(
+                            text = "Archive debt",
+                            onClick = onArchive,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        MonoText(
+                            text = "ARCHIVING REMOVES IT FROM THE PASS AND SCHEDULE. THE RECORD STAYS.",
+                            color = palette.faint,
+                            style = PassType.monoMicro.copy(fontSize = 7.sp),
+                        )
+                    }
                 }
             }
         }

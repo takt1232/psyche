@@ -17,8 +17,10 @@ class PsycheApplication : Application() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    val financeDatabase: FinanceDatabase by lazy { FinanceDatabase.build(this) }
+
     val financeRepository: FinanceRepository by lazy {
-        FinanceRepository(FinanceDatabase.build(this).financeDao())
+        FinanceRepository(financeDatabase.financeDao(), financeDatabase)
     }
 
     override fun onCreate() {

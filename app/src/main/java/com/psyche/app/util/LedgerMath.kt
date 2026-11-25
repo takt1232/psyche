@@ -61,6 +61,7 @@ data class ActivityRow(
     val destinationName: String?,
     val destinationType: AccountType? = null,
     val sourceType: AccountType? = null,
+    val sourceGoalName: String? = null,
 ) {
     val isCardPayment: Boolean
         get() = entry.type == TransactionType.TRANSFER &&
@@ -78,15 +79,23 @@ data class ActivityRow(
     val isLoanDrawdown: Boolean
         get() = entry.type == TransactionType.TRANSFER && sourceType?.isLiability == true
 
+    val isGoalWithdrawal: Boolean
+        get() = entry.type == TransactionType.TRANSFER && entry.fromGoalId != null
+
     /** The cash that actually left the account for this row. */
     val displayAmountCents: Long
-        get() = if (entry.type == TransactionType.TRANSFER) entry.totalCashCents else entry.amountCents
+        get() = when (entry.type) {
+            TransactionType.TRANSFER -> entry.totalCashCents
+            TransactionType.ADJUSTMENT -> entry.amountCents
+            else -> entry.amountCents
+        }
 
     val marker: TransactionMarker
         get() = when (entry.type) {
             TransactionType.EXPENSE -> TransactionMarker.EXPENSE
             TransactionType.INCOME -> TransactionMarker.INCOME
             TransactionType.TRANSFER -> TransactionMarker.TRANSFER
+            TransactionType.ADJUSTMENT -> TransactionMarker.ADJUSTMENT
         }
 
     val displayDescription: String
@@ -94,6 +103,7 @@ data class ActivityRow(
             when (entry.type) {
                 TransactionType.EXPENSE -> categoryName ?: "Expense"
                 TransactionType.INCOME -> "Income"
+                TransactionType.ADJUSTMENT -> "Balance adjustment"
                 TransactionType.TRANSFER -> when {
                     isCardPayment -> destinationName?.let { "Card payment to $it" } ?: "Card payment"
                     isDebtPayment ->
@@ -104,6 +114,9 @@ data class ActivityRow(
 
                     isLoanDrawdown ->
                         accountName.let { "Borrowed from $it" }
+
+                    isGoalWithdrawal ->
+                        sourceGoalName?.let { "Released from $it" } ?: "Goal release"
 
                     destinationType?.isReceivable == true ->
                         destinationName?.let { "Lent to $it" } ?: "Lent"
@@ -119,8 +132,12 @@ data class ActivityRow(
                 listOfNotNull(categoryName ?: "Uncategorized", accountName).joinToString(" \u00B7 ")
 
             TransactionType.INCOME -> accountName
+            TransactionType.ADJUSTMENT -> "Balance check \u00B7 $accountName"
             TransactionType.TRANSFER -> when {
                 entry.goalId != null -> "Transfer \u00B7 $accountName"
+                isGoalWithdrawal ->
+                    "Goal release \u00B7 ${sourceGoalName ?: "goal"} \u2192 $accountName"
+
                 isCardPayment -> "Card payment \u00B7 $accountName \u2192 ${destinationName ?: "card"}"
                 isDebtPayment -> buildString {
                     append("Debt payment \u00B7 ")
@@ -153,8 +170,14 @@ object LedgerMath {
                     balance += when (entry.type) {
                         TransactionType.EXPENSE -> -entry.amountCents
                         TransactionType.INCOME -> entry.amountCents
-                        // Interest leaves the source but never reduces principal.
-                        TransactionType.TRANSFER -> -(entry.amountCents + entry.interestCents)
+                        TransactionType.ADJUSTMENT -> entry.amountCents
+                        // A goal withdrawal credits the destination account;
+                        // every other transfer debits its source.
+                        TransactionType.TRANSFER -> if (entry.fromGoalId != null) {
+                            entry.amountCents
+                        } else {
+                            -(entry.amountCents + entry.interestCents)
+                        }
                     }
                 }
                 if (entry.type == TransactionType.TRANSFER && entry.transferAccountId == account.id) {
@@ -168,8 +191,14 @@ object LedgerMath {
     fun goalProgress(goals: List<SavingsGoal>, entries: List<LedgerEntry>): List<GoalProgress> =
         goals.map { goal ->
             val saved = entries
-                .filter { it.type == TransactionType.TRANSFER && it.goalId == goal.id }
-                .sumOf { it.amountCents }
+                .filter { it.type == TransactionType.TRANSFER }
+                .sumOf { entry ->
+                    when {
+                        entry.goalId == goal.id && entry.fromGoalId == null -> entry.amountCents
+                        entry.fromGoalId == goal.id -> -entry.amountCents
+                        else -> 0L
+                    }
+                }
             GoalProgress(goal, saved)
         }
 
@@ -185,28 +214,28 @@ object LedgerMath {
         val accountTypes = accounts.associate { it.id to it.type }
         val categoryNames = categories.associate { it.id to it.name }
         val goalNames = goals.associate { it.id to it.name }
-        val activeAccountIds = accounts
-            .filterNot { it.archived }
+        // History is never rewritten by archiving: past rows still count an
+        // account after it is closed. Receivables stay outside the net.
+        val historicalAccountIds = accounts
             .filterNot { it.type.isReceivable }
             .map { it.id }
             .toSet()
-        val activeGoalIds = goals.filterNot { it.archived }.map { it.id }.toSet()
+        val historicalGoalIds = goals.map { it.id }.toSet()
         val monthEntries = MonthMath.entriesForMonth(entries, month, zone)
         val monthStart = month.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
         var runningNet = accounts
-            .filterNot { it.archived }
             .filterNot { it.type.isReceivable }
             .sumOf { it.openingBalanceCents }
         entries.forEach { entry ->
             if (entry.occurredAt < monthStart) {
-                runningNet += PositionMath.netEffectCents(entry, activeAccountIds, activeGoalIds)
+                runningNet += PositionMath.netEffectCents(entry, historicalAccountIds, historicalGoalIds)
             }
         }
         val netById = mutableMapOf<Long, Long>()
         monthEntries
             .sortedWith(compareBy({ it.occurredAt }, { it.id }))
             .forEach { entry ->
-                runningNet += PositionMath.netEffectCents(entry, activeAccountIds, activeGoalIds)
+                runningNet += PositionMath.netEffectCents(entry, historicalAccountIds, historicalGoalIds)
                 netById[entry.id] = runningNet
             }
         return monthEntries
@@ -226,6 +255,7 @@ object LedgerMath {
                     destinationName = destination,
                     destinationType = destinationType,
                     sourceType = accountTypes[entry.accountId],
+                    sourceGoalName = entry.fromGoalId?.let { goalNames[it] },
                 )
             }
     }

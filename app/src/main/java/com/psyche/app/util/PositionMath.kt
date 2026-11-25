@@ -88,8 +88,11 @@ object PositionMath {
         zone: ZoneId = ZoneId.systemDefault(),
     ): PositionSummary {
         val activeAccounts = accounts.filterNot { it.archived }
-        val activeGoals = goals.filterNot { it.archived }
-        val balances = LedgerMath.accountBalances(activeAccounts, entries)
+        // Balance components include archived accounts too: a closed account
+        // must never hide money or debt. New archives are blocked at non-zero,
+        // so this only surfaces legacy drift.
+        val balances = LedgerMath.accountBalances(accounts, entries)
+        val activeIds = activeAccounts.map { it.id }.toSet()
         val liquid = balances.filter { it.account.type.isLiquid }
         val cards = balances.filter { it.account.isCredit }
         val debts = balances.filter { it.account.isLiability && !it.account.isCredit }
@@ -100,7 +103,9 @@ object PositionMath {
         val debtOwed = debts.sumOf { it.outstandingCents }
         val owed = cardOwed + debtOwed
         val prepaid = cards.sumOf { balance -> balance.balanceCents.coerceAtLeast(0L) }
-        val savings = LedgerMath.goalProgress(activeGoals, entries).sumOf { it.savedCents }
+        // Archived goals are blocked when funded, but legacy archived savings
+        // must still count rather than disappear from the net position.
+        val savings = LedgerMath.goalProgress(goals, entries).sumOf { it.savedCents }
         val receivable = receivables.sumOf { it.balanceCents.coerceAtLeast(0L) }
         val money = cash + savings + prepaid
         val net = money - owed
@@ -120,7 +125,7 @@ object PositionMath {
             .mapNotNull { it.nextDueAt }
             .minOrNull()
         val status = when {
-            activeAccounts.isEmpty() -> PositionStatus.NO_ACCOUNTS
+            accounts.isEmpty() -> PositionStatus.NO_ACCOUNTS
             owed == 0L -> PositionStatus.DEBT_FREE
             net >= 0L -> PositionStatus.CAN_SETTLE
             else -> PositionStatus.SHORT
@@ -134,12 +139,16 @@ object PositionMath {
             cardOwedCents = cardOwed,
             debtOwedCents = debtOwed,
             receivableCents = receivable,
-            creditLimitCents = cards.sumOf { it.account.creditLimitCents },
-            availableCreditCents = cards.sumOf { it.availableCreditCents },
+            creditLimitCents = cards
+                .filter { it.account.id in activeIds }
+                .sumOf { it.account.creditLimitCents },
+            availableCreditCents = cards
+                .filter { it.account.id in activeIds }
+                .sumOf { it.availableCreditCents },
             accountCount = activeAccounts.count { it.type.isLiquid || it.isCredit },
-            creditAccountCount = cards.size,
-            debtCount = debts.size,
-            receivableCount = receivables.size,
+            creditAccountCount = cards.count { it.account.id in activeIds },
+            debtCount = debts.count { it.account.id in activeIds },
+            receivableCount = receivables.count { it.account.id in activeIds },
             due7Cents = due7,
             due30Cents = due30,
             nextDueAt = nextDue,
@@ -165,7 +174,17 @@ object PositionMath {
         return when (entry.type) {
             TransactionType.INCOME -> if (sourceActive) entry.amountCents else 0L
             TransactionType.EXPENSE -> if (sourceActive) -entry.amountCents else 0L
+            TransactionType.ADJUSTMENT -> if (sourceActive) entry.amountCents else 0L
             TransactionType.TRANSFER -> {
+                if (entry.fromGoalId != null) {
+                    val goalSource = if (entry.fromGoalId in activeGoalIds) {
+                        -entry.amountCents
+                    } else {
+                        0L
+                    }
+                    val accountDestination = if (sourceActive) entry.amountCents else 0L
+                    return goalSource + accountDestination
+                }
                 val source = if (sourceActive) -entry.totalCashCents else 0L
                 val destination = when {
                     entry.transferAccountId != null ->

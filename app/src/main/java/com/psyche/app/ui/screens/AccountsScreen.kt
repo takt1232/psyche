@@ -43,6 +43,7 @@ import com.psyche.app.ui.theme.LocalPsychePalette
 import com.psyche.app.ui.theme.PassType
 import com.psyche.app.util.AccountBalance
 import com.psyche.app.util.GoalProgress
+import com.psyche.app.util.LedgerMath
 import com.psyche.app.util.Money
 
 @Composable
@@ -66,6 +67,12 @@ fun AccountsScreen(
         it.archived && (it.type.isLiquid || it.isCredit)
     }
     val archivedGoals = state.snapshot.goals.filter { it.archived }
+    val archivedGoalProgress = LedgerMath.goalProgress(archivedGoals, state.snapshot.entries)
+        .associateBy { it.goal.id }
+    val archivedAccountBalances = LedgerMath.accountBalances(
+        archivedAccounts,
+        state.snapshot.entries,
+    ).associateBy { it.account.id }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -217,17 +224,27 @@ fun AccountsScreen(
                 }
                 items(archivedAccounts.size, key = { index -> "arch-${archivedAccounts[index].id}" }) { index ->
                     val account = archivedAccounts[index]
+                    val archivedBalance = archivedAccountBalances[account.id]?.balanceCents ?: 0L
                     ArchivedRow(
                         name = "${account.name} \u00B7 ${account.type.label}",
-                        detail = Money.formatPeso(account.openingBalanceCents),
+                        detail = if (archivedBalance != 0L) {
+                            "CLOSED \u00B7 ${Money.formatPeso(archivedBalance)} STILL COUNTS"
+                        } else {
+                            "CLOSED \u00B7 ${account.type.shortLabel}"
+                        },
                         onRestore = { onRestoreAccount(account) },
                     )
                 }
                 items(archivedGoals.size, key = { index -> "arch-goal-${archivedGoals[index].id}" }) { index ->
                     val goal = archivedGoals[index]
+                    val saved = archivedGoalProgress[goal.id]?.savedCents ?: 0L
                     ArchivedRow(
                         name = goal.name,
-                        detail = Money.formatPeso(goal.targetCents),
+                        detail = if (saved > 0) {
+                            "CLOSED \u00B7 ${Money.formatPeso(saved)} STILL COUNTS"
+                        } else {
+                            "CLOSED \u00B7 TARGET ${Money.formatPeso(goal.targetCents)}"
+                        },
                         onRestore = { onRestoreGoal(goal) },
                     )
                 }
@@ -235,7 +252,7 @@ fun AccountsScreen(
             item {
                 Spacer(Modifier.height(24.dp))
                 MonoText(
-                    text = "OPENING BALANCES ARE YOURS, NOT DERIVED. ACTIVE ACCOUNTS FEED THE NET POSITION; ARCHIVED ONES DO NOT.",
+                    text = "BALANCES ARE DERIVED FROM THE LEDGER. THE OPENING ANCHOR IS FIXED; CORRECTIONS ARE RECORDED AS ADJUSTMENTS.",
                     color = palette.faint,
                     style = PassType.monoMicro.copy(fontSize = 7.sp, letterSpacing = 0.5.sp),
                     maxLines = 3,
@@ -330,7 +347,7 @@ private fun AccountRow(
                     text = if (credit) {
                         "OWED ${Money.formatPeso(balance.outstandingCents)}"
                     } else {
-                        "OPENING ${Money.formatPeso(account.openingBalanceCents)}"
+                        "ANCHOR ${Money.formatPeso(account.openingBalanceCents)}"
                     },
                     style = PassType.monoMicro.copy(fontSize = 7.sp),
                     color = if (credit && balance.outstandingCents > 0) palette.danger else palette.faint,

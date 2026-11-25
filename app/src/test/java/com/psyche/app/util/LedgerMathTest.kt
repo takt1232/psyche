@@ -196,4 +196,61 @@ class LedgerMathTest {
         assertThat(receivableBalance.availableToSpendCents).isEqualTo(0)
         assertThat(receivableBalance.availableToMoveCents).isEqualTo(20_000)
     }
+
+    @Test
+    fun `a goal withdrawal reduces saved money and credits the account`() {
+        val entries = listOf(
+            entry(
+                id = 1,
+                type = TransactionType.TRANSFER,
+                amountCents = 10_000,
+                accountId = cash.id,
+                goalId = goal.id,
+                occurredAt = at(1, 9),
+            ),
+            entry(
+                id = 2,
+                type = TransactionType.TRANSFER,
+                amountCents = 4_000,
+                accountId = cash.id,
+                occurredAt = at(2, 9),
+            ).copy(fromGoalId = goal.id),
+        )
+
+        val saved = LedgerMath.goalProgress(listOf(goal), entries).single().savedCents
+        val balances = LedgerMath.accountBalances(listOf(cash), entries)
+            .associateBy { it.account.id }
+
+        assertThat(saved).isEqualTo(6_000)
+        assertThat(balances[cash.id]?.balanceCents).isEqualTo(94_000)
+        val position = PositionMath.summarize(
+            accounts = listOf(cash),
+            goals = listOf(goal),
+            entries = entries,
+            today = today,
+        )
+        assertThat(position.netCents).isEqualTo(100_000)
+    }
+
+    @Test
+    fun `archiving an account does not erase its past running net`() {
+        val archivedCash = cash.copy(archived = true)
+        val entry = entry(
+            id = 1,
+            type = TransactionType.EXPENSE,
+            amountCents = 20_000,
+            accountId = archivedCash.id,
+            occurredAt = at(1, 9),
+        )
+
+        val rows = LedgerMath.activityRows(
+            entries = listOf(entry),
+            month = month,
+            accounts = listOf(archivedCash),
+            categories = emptyList(),
+            goals = emptyList(),
+        )
+
+        assertThat(rows.single().netAfterCents).isEqualTo(80_000)
+    }
 }

@@ -92,13 +92,54 @@ enum class ThemeMode(val storage: String, val label: String) {
 enum class TransactionType(val storage: String) {
     EXPENSE("expense"),
     INCOME("income"),
-    TRANSFER("transfer");
+    TRANSFER("transfer"),
+
+    /**
+     * A reconciliation correction or debt write-off. Unlike the other types,
+     * [LedgerEntry.amountCents] is signed for an adjustment.
+     */
+    ADJUSTMENT("adjustment");
 
     companion object {
         fun fromStorage(value: String): TransactionType =
             entries.firstOrNull { it.storage == value } ?: EXPENSE
     }
 }
+
+enum class EntryRevisionAction(val storage: String) {
+    EDIT("edit"),
+    DELETE("delete"),
+    RESTORE("restore");
+
+    companion object {
+        fun fromStorage(value: String): EntryRevisionAction =
+            entries.firstOrNull { it.storage == value } ?: EDIT
+    }
+}
+
+/** The money fields of an entry at one point in its revision history. */
+data class EntrySnapshot(
+    val type: TransactionType,
+    val amountCents: Long,
+    val interestCents: Long,
+    val accountId: Long,
+    val transferAccountId: Long?,
+    val goalId: Long?,
+    val fromGoalId: Long?,
+    val categoryId: Long?,
+    val description: String,
+    val occurredAt: Long,
+)
+
+data class EntryRevision(
+    val id: Long,
+    val entryId: Long,
+    val action: EntryRevisionAction,
+    val reason: String?,
+    val changedAt: Long,
+    val before: EntrySnapshot?,
+    val after: EntrySnapshot?,
+)
 
 enum class RecurringIntervalUnit(
     val storage: String,
@@ -126,6 +167,8 @@ data class Account(
     val sortOrder: Int,
     val archived: Boolean,
     val isDefault: Boolean = false,
+    /** Set when the first entry touches this account; the opening anchor never moves again. */
+    val openingLocked: Boolean = false,
 ) {
     val isLiability: Boolean get() = type.isLiability
     val isCredit: Boolean get() = type == AccountType.CREDIT
@@ -180,6 +223,10 @@ data class LedgerEntry(
     val interestCents: Long = 0,
     /** Set when this expense was logged by paying a recurring bill. */
     val recurringPaymentId: Long? = null,
+    /** Set when money is released from a savings goal back into an account. */
+    val fromGoalId: Long? = null,
+    /** The bill cycle this payment covered, for a safe reversal. */
+    val recurringDueAt: Long? = null,
 ) {
     val totalCashCents: Long get() = amountCents + interestCents
 }
@@ -349,6 +396,7 @@ fun AccountEntity.toDomain() = Account(
     sortOrder = sortOrder,
     archived = archived,
     isDefault = isDefault,
+    openingLocked = openingLocked,
 )
 
 fun CategoryEntity.toDomain() = Category(
@@ -372,6 +420,8 @@ fun LedgerEntryEntity.toDomain() = LedgerEntry(
     needsAttention = needsAttention,
     interestCents = interestCents,
     recurringPaymentId = recurringPaymentId,
+    fromGoalId = fromGoalId,
+    recurringDueAt = recurringDueAt,
 )
 
 fun DebtTermsEntity.toDomain() = DebtTerms(
@@ -475,6 +525,7 @@ fun Account.toEntity() = AccountEntity(
     sortOrder = sortOrder,
     archived = archived,
     isDefault = isDefault,
+    openingLocked = openingLocked,
 )
 
 fun LedgerEntry.toEntity() = LedgerEntryEntity(
@@ -491,6 +542,8 @@ fun LedgerEntry.toEntity() = LedgerEntryEntity(
     needsAttention = needsAttention,
     interestCents = interestCents,
     recurringPaymentId = recurringPaymentId,
+    fromGoalId = fromGoalId,
+    recurringDueAt = recurringDueAt,
 )
 
 fun SavingsGoal.toEntity() = GoalEntity(
@@ -511,4 +564,53 @@ fun QuickTransaction.toEntity() = QuickTransactionEntity(
     note = note,
     sortOrder = sortOrder,
     archived = archived,
+)
+
+fun LedgerEntry.toSnapshot() = EntrySnapshot(
+    type = type,
+    amountCents = amountCents,
+    interestCents = interestCents,
+    accountId = accountId,
+    transferAccountId = transferAccountId,
+    goalId = goalId,
+    fromGoalId = fromGoalId,
+    categoryId = categoryId,
+    description = description,
+    occurredAt = occurredAt,
+)
+
+fun EntryRevisionEntity.toDomain() = EntryRevision(
+    id = id,
+    entryId = entryId,
+    action = EntryRevisionAction.fromStorage(action),
+    reason = reason,
+    changedAt = changedAt,
+    before = beforeType?.let {
+        EntrySnapshot(
+            type = TransactionType.fromStorage(it),
+            amountCents = beforeAmountCents ?: 0L,
+            interestCents = beforeInterestCents ?: 0L,
+            accountId = beforeAccountId ?: 0L,
+            transferAccountId = beforeTransferAccountId,
+            goalId = beforeGoalId,
+            fromGoalId = beforeFromGoalId,
+            categoryId = beforeCategoryId,
+            description = beforeDescription.orEmpty(),
+            occurredAt = beforeOccurredAt ?: 0L,
+        )
+    },
+    after = afterType?.let {
+        EntrySnapshot(
+            type = TransactionType.fromStorage(it),
+            amountCents = afterAmountCents ?: 0L,
+            interestCents = afterInterestCents ?: 0L,
+            accountId = afterAccountId ?: 0L,
+            transferAccountId = afterTransferAccountId,
+            goalId = afterGoalId,
+            fromGoalId = afterFromGoalId,
+            categoryId = afterCategoryId,
+            description = afterDescription.orEmpty(),
+            occurredAt = afterOccurredAt ?: 0L,
+        )
+    },
 )

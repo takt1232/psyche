@@ -75,11 +75,13 @@ object FinanceStateBuilder {
         val homeMonth = YearMonth.from(today)
         val balances = LedgerMath.accountBalances(snapshot.activeAccounts, snapshot.entries)
         val goals = LedgerMath.goalProgress(snapshot.activeGoals, snapshot.entries)
-        val activeAccountIds = snapshot.activeAccounts
+        // Monthly change and the running board use the same history, including
+        // accounts that were closed after the month ended.
+        val activeAccountIds = snapshot.accounts
             .filterNot { it.type.isReceivable }
             .map { it.id }
             .toSet()
-        val activeGoalIds = snapshot.activeGoals.map { it.id }.toSet()
+        val activeGoalIds = snapshot.goals.map { it.id }.toSet()
         val debtSummaries = snapshot.activeDebts.map { account ->
             DebtMath.summarize(
                 account = account,

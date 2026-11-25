@@ -1,14 +1,16 @@
 package com.psyche.app.data
 
+import androidx.room.RoomDatabase
+import androidx.room.withTransaction
 import com.psyche.app.util.AccountBalance
 import com.psyche.app.util.LedgerMath
+import com.psyche.app.util.LedgerRules
 import com.psyche.app.util.Money
 import com.psyche.app.util.RecurringMath
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -22,11 +24,15 @@ private data class LedgerPart(
 
 class FinanceRepository(
     private val dao: FinanceDao,
+    private val database: RoomDatabase? = null,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
 
     /** Serialises balance-checked writes so two fast widget taps cannot overdraw. */
     private val writeMutex = Mutex()
+
+    private suspend fun <T> inTransaction(block: suspend () -> T): T =
+        if (database == null) block() else database.withTransaction { block() }
 
     val snapshot: Flow<FinanceSnapshot> = combine(
         combine(
@@ -72,14 +78,16 @@ class FinanceRepository(
         occurredAt: Long = now(),
         lightRow: Boolean = true,
     ): Long = writeMutex.withLock {
-        addExpenseLocked(
-            amountCents = amountCents,
-            accountId = accountId,
-            categoryId = categoryId,
-            description = description,
-            occurredAt = occurredAt,
-            lightRow = lightRow,
-        )
+        inTransaction {
+            addExpenseLocked(
+                amountCents = amountCents,
+                accountId = accountId,
+                categoryId = categoryId,
+                description = description,
+                occurredAt = occurredAt,
+                lightRow = lightRow,
+            )
+        }
     }
 
     private suspend fun addExpenseLocked(
@@ -90,8 +98,10 @@ class FinanceRepository(
         occurredAt: Long,
         lightRow: Boolean,
         recurringPaymentId: Long? = null,
+        recurringDueAt: Long? = null,
     ): Long {
         val source = accountBalanceFor(accountId)
+        require(!source.account.archived) { "This account is closed. Choose an active account." }
         require(!source.account.type.isReceivable) {
             "Money owed to you cannot fund an expense."
         }
@@ -112,6 +122,7 @@ class FinanceRepository(
             occurredAt = occurredAt,
             lightRow = lightRow,
             recurringPaymentId = recurringPaymentId,
+            recurringDueAt = recurringDueAt,
         )
     }
 
@@ -122,21 +133,24 @@ class FinanceRepository(
         occurredAt: Long = now(),
         lightRow: Boolean = true,
     ): Long = writeMutex.withLock {
-        val destination = accountBalanceFor(accountId)
-        require(!destination.account.type.isReceivable) {
-            "Money owed to you cannot receive income. Collect it instead."
+        inTransaction {
+            val destination = accountBalanceFor(accountId)
+            require(!destination.account.archived) { "This account is closed. Choose an active account." }
+            require(destination.account.type.isLiquid) {
+                "Income must land in a cash or bank account. Use Reconcile for a card credit or refund."
+            }
+            addEntry(
+                type = TransactionType.INCOME,
+                amountCents = amountCents,
+                accountId = accountId,
+                categoryId = null,
+                transferAccountId = null,
+                goalId = null,
+                description = description,
+                occurredAt = occurredAt,
+                lightRow = lightRow,
+            )
         }
-        addEntry(
-            type = TransactionType.INCOME,
-            amountCents = amountCents,
-            accountId = accountId,
-            categoryId = null,
-            transferAccountId = null,
-            goalId = null,
-            description = description,
-            occurredAt = occurredAt,
-            lightRow = lightRow,
-        )
     }
 
     suspend fun addTransfer(
@@ -148,6 +162,7 @@ class FinanceRepository(
         occurredAt: Long = now(),
         lightRow: Boolean = true,
     ): Long = writeMutex.withLock {
+        inTransaction {
         require((toAccountId == null) != (goalId == null)) {
             "A transfer needs one destination."
         }
@@ -155,6 +170,7 @@ class FinanceRepository(
             "Choose two different accounts."
         }
         val source = accountBalanceFor(fromAccountId)
+        require(!source.account.archived) { "This account is closed. Choose an active account." }
         require(source.account.type.canFundTransfers) {
             "Choose a cash, bank, or receivable account."
         }
@@ -165,6 +181,9 @@ class FinanceRepository(
             require(source.account.type.isLiquid) {
                 "Contribute to a goal from cash or a bank account."
             }
+            require(dao.allGoals().any { it.id == goalId && !it.archived }) {
+                "Choose an active savings goal."
+            }
             val remaining = goalRemaining(goalId)
             require(amountCents <= remaining) {
                 "This goal only needs ${Money.formatPeso(remaining)} more. Raise the target to save more."
@@ -172,6 +191,9 @@ class FinanceRepository(
         }
         if (toAccountId != null) {
             val destination = accountBalanceFor(toAccountId)
+            require(!destination.account.archived) {
+                "This account is closed. Choose an active account."
+            }
             require(!(source.account.isLiability && destination.account.isLiability)) {
                 "Choose a cash or bank account to receive a drawdown."
             }
@@ -206,6 +228,56 @@ class FinanceRepository(
             occurredAt = occurredAt,
             lightRow = lightRow,
         )
+        }
+    }
+
+    /** Moves saved money out of a goal and back into a cash or bank account. */
+    suspend fun releaseGoalToAccount(
+        goalId: Long,
+        toAccountId: Long,
+        amountCents: Long,
+        description: String = "",
+        occurredAt: Long = now(),
+        lightRow: Boolean = true,
+        closeGoal: Boolean = false,
+    ): Long = writeMutex.withLock {
+        inTransaction {
+            val goal = dao.allGoals().firstOrNull { it.id == goalId && !it.archived }
+                ?: error("Choose an active savings goal.")
+            val destination = accountBalanceFor(toAccountId)
+            require(!destination.account.archived) {
+                "This account is closed. Choose an active account."
+            }
+            require(destination.account.type.isLiquid) {
+                "Release goal money into cash or a bank account."
+            }
+            val saved = LedgerMath.goalProgress(
+                listOf(goal.toDomain()),
+                dao.allEntries().map { it.toDomain() },
+            ).firstOrNull()?.savedCents ?: 0L
+            require(amountCents in 1..saved) {
+                "This goal holds ${Money.formatPeso(saved)}. Enter an amount up to that."
+            }
+            val id = addEntry(
+                type = TransactionType.TRANSFER,
+                amountCents = amountCents,
+                accountId = toAccountId,
+                categoryId = null,
+                transferAccountId = null,
+                goalId = null,
+                description = description.ifBlank { "Released from ${goal.name}" },
+                occurredAt = occurredAt,
+                lightRow = lightRow,
+                fromGoalId = goalId,
+            )
+            if (closeGoal) {
+                require(amountCents == saved) {
+                    "Return the whole ${Money.formatPeso(saved)} before closing the goal."
+                }
+                dao.upsertGoal(goal.copy(archived = true))
+            }
+            id
+        }
     }
 
     suspend fun contributeToGoal(
@@ -242,6 +314,7 @@ class FinanceRepository(
         occurredAt: Long = now(),
         lightRow: Boolean = true,
     ): Long = writeMutex.withLock {
+        inTransaction {
         val debt = accountBalanceFor(debtAccountId)
         require(debt.account.isLiability) { "Choose a debt to pay." }
         require(debt.outstandingCents > 0) { "This debt has no outstanding balance." }
@@ -254,6 +327,7 @@ class FinanceRepository(
             "Enter an amount between \u20B10.01 and \u20B1999,999.99."
         }
         val source = accountBalanceFor(fromAccountId)
+        require(!source.account.archived) { "This account is closed. Choose an active account." }
         require(source.account.type.isLiquid) {
             "A debt payment must come from cash or a bank account."
         }
@@ -286,6 +360,7 @@ class FinanceRepository(
                 lightRow = lightRow,
             )
         }
+        }
     }
 
     /**
@@ -312,6 +387,7 @@ class FinanceRepository(
         description: String = "",
         occurredAt: Long = now(),
     ): Long = writeMutex.withLock {
+        inTransaction {
         require(type.isLiability || type.isReceivable) { "Choose a debt type." }
         require(type != AccountType.CREDIT) { "Add credit cards from Accounts." }
         val clean = name.trim()
@@ -424,6 +500,7 @@ class FinanceRepository(
                     lastFour = null,
                     archived = false,
                     isDefault = false,
+                    openingLocked = true,
                 ).toEntity(),
             )
             existingBalance.account.id
@@ -444,6 +521,7 @@ class FinanceRepository(
                     lastFour = null,
                     sortOrder = (all.maxOfOrNull { it.sortOrder } ?: -1) + 1,
                     archived = false,
+                    openingLocked = true,
                 ),
             )
         }
@@ -490,6 +568,7 @@ class FinanceRepository(
                         needsAttention = true,
                     ),
                 )
+                lockAccounts(listOf(accountId))
             }
 
             DebtOrigin.BORROWED -> {
@@ -508,6 +587,7 @@ class FinanceRepository(
                         needsAttention = true,
                     ),
                 )
+                lockAccounts(listOf(accountId, destinationId))
             }
 
             DebtOrigin.LENT -> {
@@ -526,30 +606,59 @@ class FinanceRepository(
                         needsAttention = true,
                     ),
                 )
+                lockAccounts(listOf(sourceId, accountId))
             }
 
-            DebtOrigin.EXISTING, DebtOrigin.IN_PROGRESS -> Unit
+            DebtOrigin.EXISTING, DebtOrigin.IN_PROGRESS -> lockAccounts(listOf(accountId))
         }
-        return accountId
+        accountId
+        }
     }
 
-    suspend fun updateDebt(account: Account, terms: DebtTerms?) {
-        val clean = account.name.trim()
-        require(clean.isNotEmpty()) { "Name the debt." }
-        require(account.type.isLiability || account.type.isReceivable) { "Choose a debt account." }
-        require(!account.isDefault) { "A debt cannot be the default account." }
-        dao.upsertAccount(
-            account.copy(
-                name = clean,
-                creditLimitCents = 0,
-                lastFour = null,
-                isDefault = false,
-            ).toEntity(),
-        )
-        if (terms != null) {
-            require(terms.termMonths in 0..600) { "Enter a term between 0 and 600 months." }
-            require(terms.annualRateBps in 0..100_000) { "Enter a valid annual rate." }
-            dao.upsertDebtTerms(terms.copy(accountId = account.id).toEntity())
+    suspend fun updateDebt(account: Account, terms: DebtTerms?) = writeMutex.withLock {
+        inTransaction {
+            val existing = dao.allAccounts().firstOrNull { it.id == account.id }
+                ?: error("This debt no longer exists.")
+            require(account.type == AccountType.fromStorage(existing.type)) {
+                "A debt's type cannot change. Add a new debt instead."
+            }
+            require(account.openingBalanceCents == existing.openingBalanceCents) {
+                "A debt's opening balance cannot be edited. Use a payment or write-off."
+            }
+            val clean = account.name.trim()
+            require(clean.isNotEmpty()) { "Name the debt." }
+            require(account.type.isLiability || account.type.isReceivable) { "Choose a debt account." }
+            require(!account.isDefault) { "A debt cannot be the default account." }
+            val balance = accountBalanceFor(account.id)
+            val outstanding = if (balance.account.isLiability) {
+                balance.outstandingCents
+            } else {
+                balance.balanceCents.coerceAtLeast(0L)
+            }
+            dao.upsertAccount(
+                account.copy(
+                    name = clean,
+                    creditLimitCents = 0,
+                    lastFour = null,
+                    isDefault = false,
+                    openingLocked = existing.openingLocked,
+                ).toEntity(),
+            )
+            if (terms != null) {
+                require(terms.termMonths in 0..600) { "Enter a term between 0 and 600 months." }
+                require(terms.annualRateBps in 0..100_000) { "Enter a valid annual rate." }
+                require(terms.downPaymentCents >= 0) { "Enter a valid downpayment." }
+                require(terms.originalPrincipalCents >= outstanding) {
+                    "The original principal cannot be below the current balance."
+                }
+                if (terms.termMonths > 0 && outstanding > 0) {
+                    require(terms.scheduleStartBalanceCents >= outstanding) {
+                        "The schedule amount cannot be below the current balance."
+                    }
+                    require(terms.firstDueAt > 0) { "Choose the first due date." }
+                }
+                dao.upsertDebtTerms(terms.copy(accountId = account.id).toEntity())
+            }
         }
     }
 
@@ -572,15 +681,46 @@ class FinanceRepository(
         lightRow: Boolean,
         interestCents: Long = 0,
         recurringPaymentId: Long? = null,
+        fromGoalId: Long? = null,
+        recurringDueAt: Long? = null,
     ): Long {
-        require(amountCents in 1..Money.MAX_AMOUNT_CENTS) {
-            "Enter an amount between \u20B10.01 and \u20B1999,999.99."
-        }
-        require(interestCents in 0..Money.MAX_AMOUNT_CENTS) {
-            "Enter a valid interest amount."
-        }
         require(accountId > 0) { "Choose an account." }
         require(occurredAt > 0) { "Choose a valid date." }
+        if (type == TransactionType.ADJUSTMENT) {
+            require(amountCents != 0L) { "Enter an adjustment amount." }
+            require(kotlin.math.abs(amountCents) <= Money.MAX_DEBT_CENTS) {
+                "Enter a valid adjustment."
+            }
+            require(categoryId == null) { "An adjustment has no category." }
+            require(transferAccountId == null) { "An adjustment has no destination." }
+            require(goalId == null) { "An adjustment has no goal." }
+            require(fromGoalId == null) { "An adjustment has no goal source." }
+            require(interestCents == 0L) { "An adjustment has no interest." }
+            require(recurringPaymentId == null) { "An adjustment is not a bill payment." }
+        } else {
+            require(amountCents in 1..Money.MAX_AMOUNT_CENTS) {
+                "Enter an amount between \u20B10.01 and \u20B1999,999.99."
+            }
+            require(interestCents in 0..Money.MAX_AMOUNT_CENTS) {
+                "Enter a valid interest amount."
+            }
+        }
+        if (type == TransactionType.TRANSFER) {
+            if (fromGoalId != null) {
+                require(transferAccountId == null) { "A goal release lands in one account." }
+                require(goalId == null) { "A goal release has no goal destination." }
+                require(interestCents == 0L) { "A goal release cannot carry interest." }
+            } else {
+                require((transferAccountId == null) != (goalId == null)) {
+                    "A transfer needs one destination."
+                }
+            }
+        } else {
+            require(transferAccountId == null) { "Only a transfer has a destination." }
+            require(goalId == null) { "Only a transfer goes to a goal." }
+            require(fromGoalId == null) { "Only a transfer comes from a goal." }
+            require(interestCents == 0L) { "Only a debt payment carries interest." }
+        }
         val entry = LedgerEntryEntity(
             type = type.storage,
             amountCents = amountCents,
@@ -594,23 +734,93 @@ class FinanceRepository(
             needsAttention = lightRow,
             interestCents = interestCents,
             recurringPaymentId = recurringPaymentId,
+            fromGoalId = fromGoalId,
+            recurringDueAt = recurringDueAt,
         )
+        validateLedger(entry)
         val id = if (lightRow) dao.insertLightingEntry(entry) else dao.insertEntry(entry)
+        lockAccounts(
+            listOfNotNull(
+                accountId,
+                transferAccountId,
+            ),
+        )
         setSetting(SettingsKeys.LAST_ACCOUNT_ID, accountId.toString())
         categoryId?.let { setSetting(SettingsKeys.LAST_CATEGORY_ID, it.toString()) }
         return id
     }
 
-    suspend fun updateEntry(entry: LedgerEntry) = writeMutex.withLock {
-        require(entry.amountCents in 1..Money.MAX_AMOUNT_CENTS) {
-            "Enter an amount between \u20B10.01 and \u20B1999,999.99."
+    suspend fun updateEntry(
+        entry: LedgerEntry,
+        reason: String? = null,
+    ) = writeMutex.withLock {
+        inTransaction {
+            val existingEntity = dao.entryFor(entry.id)
+                ?: error("This entry no longer exists.")
+            val existing = existingEntity.toDomain()
+            require(entry.type == existing.type) {
+                "An entry's type cannot change. Delete it and record the correct entry."
+            }
+            requireEditReason(existing, reason)
+            val candidate = entry.copy(
+                createdAt = existing.createdAt,
+                recurringPaymentId = existing.recurringPaymentId,
+                recurringDueAt = existing.recurringDueAt,
+            )
+            if (existing.recurringPaymentId != null) {
+                require(candidate.occurredAt == existing.occurredAt) {
+                    "A bill payment's date cannot change. Reverse it from the bill and pay again."
+                }
+            }
+            val updated = if (candidate.type == TransactionType.ADJUSTMENT) {
+                requireAdjustmentUnchanged(existing, candidate)
+                candidate.copy(needsAttention = false)
+            } else {
+                validateUpdatedEntry(existing, candidate)
+                candidate.copy(needsAttention = false)
+            }
+            require(updated.occurredAt > 0) { "Choose a valid date." }
+            require(updated.occurredAt <= now()) { "Choose today or an earlier date." }
+            validateLedger(updated.toEntity(), replacingEntryId = existing.id)
+            if (contentChanged(existing, updated)) {
+                dao.insertRevision(
+                    revisionEntity(
+                        entryId = existing.id,
+                        action = EntryRevisionAction.EDIT,
+                        reason = reason,
+                        before = existing.toSnapshot(),
+                        after = updated.toSnapshot(),
+                    ),
+                )
+            }
+            dao.updateEntry(updated.toEntity())
+            lockAccounts(listOfNotNull(updated.accountId, updated.transferAccountId))
         }
-        require(entry.interestCents in 0..Money.MAX_AMOUNT_CENTS) {
-            "Enter a valid interest amount."
-        }
+    }
+
+    /** Shared money-shape checks for an edited entry. */
+    private suspend fun validateUpdatedEntry(existing: LedgerEntry, entry: LedgerEntry) {
         require(entry.accountId > 0) { "Choose an account." }
-        require(entry.occurredAt > 0) { "Choose a valid date." }
         if (entry.type == TransactionType.TRANSFER) {
+            if (entry.fromGoalId != null) {
+                require(entry.transferAccountId == null) { "A goal release lands in one account." }
+                require(entry.goalId == null) { "A goal release has no goal destination." }
+                require(entry.interestCents == 0L) { "A goal release cannot carry interest." }
+                val destination = accountBalanceFor(entry.accountId, excludingEntryId = entry.id)
+                require(!destination.account.archived) {
+                    "This account is closed. Choose an active account."
+                }
+                require(destination.account.type.isLiquid) {
+                    "Release goal money into cash or a bank account."
+                }
+                val goal = dao.allGoals().firstOrNull { it.id == entry.fromGoalId && !it.archived }
+                    ?: error("Choose an active savings goal.")
+                val saved = goalSaved(goal.id, excludingEntryId = entry.id)
+                require(entry.amountCents <= saved) {
+                    "This goal holds ${Money.formatPeso(saved)}. Enter an amount up to that."
+                }
+                return
+            }
             require((entry.transferAccountId == null) xor (entry.goalId == null)) {
                 "A transfer needs one destination."
             }
@@ -630,6 +840,9 @@ class FinanceRepository(
                 }
             }
             val source = accountBalanceFor(entry.accountId, excludingEntryId = entry.id)
+            require(!source.account.archived) {
+                "This account is closed. Choose an active account."
+            }
             val total = entry.amountCents + entry.interestCents
             if (source.account.isLiability) {
                 require(!source.account.isCredit) {
@@ -650,6 +863,9 @@ class FinanceRepository(
                 require(source.account.type.isLiquid) {
                     "Contribute to a goal from cash or a bank account."
                 }
+                require(dao.allGoals().any { it.id == goalId && !it.archived }) {
+                    "Choose an active savings goal."
+                }
                 val remaining = goalRemaining(goalId, excludingEntryId = entry.id)
                 require(entry.amountCents <= remaining) {
                     "This goal only needs ${Money.formatPeso(remaining)} more. Raise the target to save more."
@@ -657,6 +873,9 @@ class FinanceRepository(
             }
             entry.transferAccountId?.let { destinationId ->
                 val destination = accountBalanceFor(destinationId, excludingEntryId = entry.id)
+                require(!destination.account.archived) {
+                    "This account is closed. Choose an active account."
+                }
                 require(!(source.account.isLiability && destination.account.isLiability)) {
                     "Choose a cash or bank account to receive a drawdown."
                 }
@@ -681,26 +900,139 @@ class FinanceRepository(
             require(entry.interestCents == 0L) {
                 "Only a debt payment carries interest."
             }
+            require(entry.transferAccountId == null) { "Only a transfer has a destination." }
+            require(entry.goalId == null) { "Only a transfer goes to a goal." }
+            require(entry.fromGoalId == null) { "Only a transfer comes from a goal." }
             if (entry.type == TransactionType.EXPENSE) {
                 val source = accountBalanceFor(entry.accountId, excludingEntryId = entry.id)
+                require(!source.account.archived) {
+                    "This account is closed. Choose an active account."
+                }
                 require(!source.account.type.isReceivable) {
                     "Money owed to you cannot fund an expense."
+                }
+                require(!source.account.isScheduledDebt) {
+                    "Scheduled debts cannot fund everyday expenses."
                 }
                 require(entry.amountCents <= source.availableToSpendCents) {
                     availableMessage(source, source.availableToSpendCents)
                 }
             }
+            if (entry.type == TransactionType.INCOME) {
+                val destination = accountBalanceFor(entry.accountId, excludingEntryId = entry.id)
+                require(!destination.account.archived) {
+                    "This account is closed. Choose an active account."
+                }
+                require(destination.account.type.isLiquid) {
+                    "Income must land in a cash or bank account. Use Reconcile for a card credit or refund."
+                }
+            }
         }
-        dao.updateEntry(entry.toEntity())
     }
 
-    suspend fun deleteEntry(id: Long) {
-        dao.deleteEntry(id)
+    private fun requireAdjustmentUnchanged(existing: LedgerEntry, updated: LedgerEntry) {
+        val changed = existing.copy(description = updated.description, needsAttention = updated.needsAttention)
+        require(changed == updated) {
+            "An adjustment's amount, account, and date cannot be edited. Delete it and reconcile again."
+        }
     }
 
-    suspend fun restoreEntry(entry: LedgerEntry) {
-        dao.restoreEntry(entry.toEntity())
+    private fun requireEditReason(existing: LedgerEntry, reason: String?) {
+        if (now() - existing.createdAt > ENTRY_EDIT_WINDOW_MS && reason.isNullOrBlank()) {
+            throw IllegalArgumentException(
+                "This entry is more than 24 hours old. Choose a reason before changing it.",
+            )
+        }
     }
+
+    suspend fun deleteEntry(id: Long, reason: String? = null) = writeMutex.withLock {
+        inTransaction {
+            val existing = dao.entryFor(id)?.toDomain()
+                ?: error("This entry no longer exists.")
+            require(existing.recurringPaymentId == null) {
+                "Reverse this bill payment from the Bills tab so the schedule stays correct."
+            }
+            requireEditReason(existing, reason)
+            dao.insertRevision(
+                revisionEntity(
+                    entryId = existing.id,
+                    action = EntryRevisionAction.DELETE,
+                    reason = reason,
+                    before = existing.toSnapshot(),
+                    after = null,
+                ),
+            )
+            dao.deleteEntry(id)
+        }
+    }
+
+    suspend fun restoreEntry(entry: LedgerEntry) = writeMutex.withLock {
+        inTransaction {
+            validateLedger(entry.toEntity())
+            dao.restoreEntry(entry.toEntity())
+            dao.insertRevision(
+                revisionEntity(
+                    entryId = entry.id,
+                    action = EntryRevisionAction.RESTORE,
+                    reason = null,
+                    before = null,
+                    after = entry.toSnapshot(),
+                ),
+            )
+            lockAccounts(listOfNotNull(entry.accountId, entry.transferAccountId))
+        }
+    }
+
+    suspend fun revisionsFor(entryId: Long): List<EntryRevision> =
+        dao.revisionsFor(entryId).map { it.toDomain() }
+
+    suspend fun recentRevisions(limit: Int = 50): List<EntryRevision> =
+        dao.recentRevisions(limit.coerceIn(1, 200)).map { it.toDomain() }
+
+    private fun revisionEntity(
+        entryId: Long,
+        action: EntryRevisionAction,
+        reason: String?,
+        before: EntrySnapshot?,
+        after: EntrySnapshot?,
+    ): EntryRevisionEntity = EntryRevisionEntity(
+        entryId = entryId,
+        action = action.storage,
+        reason = reason?.trim()?.takeIf { it.isNotBlank() },
+        changedAt = now(),
+        beforeType = before?.type?.storage,
+        beforeAmountCents = before?.amountCents,
+        beforeInterestCents = before?.interestCents,
+        beforeAccountId = before?.accountId,
+        beforeTransferAccountId = before?.transferAccountId,
+        beforeGoalId = before?.goalId,
+        beforeFromGoalId = before?.fromGoalId,
+        beforeCategoryId = before?.categoryId,
+        beforeDescription = before?.description,
+        beforeOccurredAt = before?.occurredAt,
+        afterType = after?.type?.storage,
+        afterAmountCents = after?.amountCents,
+        afterInterestCents = after?.interestCents,
+        afterAccountId = after?.accountId,
+        afterTransferAccountId = after?.transferAccountId,
+        afterGoalId = after?.goalId,
+        afterFromGoalId = after?.fromGoalId,
+        afterCategoryId = after?.categoryId,
+        afterDescription = after?.description,
+        afterOccurredAt = after?.occurredAt,
+    )
+
+    private fun contentChanged(before: LedgerEntry, after: LedgerEntry): Boolean =
+        before.type != after.type ||
+            before.amountCents != after.amountCents ||
+            before.interestCents != after.interestCents ||
+            before.accountId != after.accountId ||
+            before.transferAccountId != after.transferAccountId ||
+            before.goalId != after.goalId ||
+            before.fromGoalId != after.fromGoalId ||
+            before.categoryId != after.categoryId ||
+            before.description != after.description ||
+            before.occurredAt != after.occurredAt
 
     suspend fun clearHighlight(id: Long) {
         dao.clearHighlight(id)
@@ -710,37 +1042,66 @@ class FinanceRepository(
         dao.clearHighlights()
     }
 
+    private suspend fun lockAccounts(ids: Collection<Long>) {
+        val distinct = ids.filter { it > 0L }.distinct()
+        if (distinct.isNotEmpty()) dao.markOpeningLocked(distinct)
+    }
+
+    private suspend fun validateLedger(
+        proposed: LedgerEntryEntity?,
+        replacingEntryId: Long? = null,
+    ) {
+        if (proposed?.type == TransactionType.ADJUSTMENT.storage) return
+        val accounts = dao.allAccounts().map { it.toDomain() }
+        val goals = dao.allGoals().map { it.toDomain() }
+        val entries = dao.allEntries()
+            .map { it.toDomain() }
+            .filterNot { replacingEntryId != null && it.id == replacingEntryId }
+        val proposedDomain = proposed?.toDomain()
+        LedgerRules.requireValid(
+            accounts = accounts,
+            goals = goals,
+            entries = entries + listOfNotNull(proposedDomain),
+            proposed = proposedDomain,
+            now = now(),
+        )
+    }
+
     private suspend fun accountBalanceFor(
         accountId: Long,
         excludingEntryId: Long? = null,
     ): AccountBalance {
-        val current = snapshot.first()
-        val entries = if (excludingEntryId == null) {
-            current.entries
-        } else {
-            current.entries.filterNot { it.id == excludingEntryId }
-        }
-        return LedgerMath.accountBalances(current.accounts, entries)
+        val accounts = dao.allAccounts().map { it.toDomain() }
+        val entries = dao.allEntries()
+            .map { it.toDomain() }
+            .filterNot { excludingEntryId != null && it.id == excludingEntryId }
+        return LedgerMath.accountBalances(accounts, entries)
             .firstOrNull { it.account.id == accountId }
             ?: error("Account not found.")
+    }
+
+    private suspend fun goalSaved(
+        goalId: Long,
+        excludingEntryId: Long? = null,
+    ): Long {
+        val goal = dao.allGoals().firstOrNull { it.id == goalId }?.toDomain()
+            ?: error("Savings goal not found.")
+        val entries = dao.allEntries()
+            .map { it.toDomain() }
+            .filterNot { excludingEntryId != null && it.id == excludingEntryId }
+        return LedgerMath.goalProgress(listOf(goal), entries)
+            .firstOrNull()
+            ?.savedCents
+            ?: 0L
     }
 
     private suspend fun goalRemaining(
         goalId: Long,
         excludingEntryId: Long? = null,
     ): Long {
-        val current = snapshot.first()
-        val goal = current.goals.firstOrNull { it.id == goalId }
+        val goal = dao.allGoals().firstOrNull { it.id == goalId }?.toDomain()
             ?: error("Savings goal not found.")
-        val entries = if (excludingEntryId == null) {
-            current.entries
-        } else {
-            current.entries.filterNot { it.id == excludingEntryId }
-        }
-        val saved = LedgerMath.goalProgress(listOf(goal), entries)
-            .firstOrNull()
-            ?.savedCents
-            ?: 0L
+        val saved = goalSaved(goalId, excludingEntryId)
         return (goal.targetCents - saved).coerceAtLeast(0)
     }
 
@@ -819,67 +1180,192 @@ class FinanceRepository(
                 lastFour = cleanLastFour,
                 sortOrder = (all.maxOfOrNull { it.sortOrder } ?: -1) + 1,
                 archived = false,
+                openingLocked = true,
             ),
         )
     }
 
-    suspend fun updateAccount(account: Account) {
-        val clean = account.name.trim()
-        val cleanLastFour = account.lastFour?.takeIf { it.isNotBlank() }?.takeLast(4)
-        require(clean.isNotEmpty()) { "Name the account." }
-        require(account.type == AccountType.CASH || account.type == AccountType.DEBIT_EWALLET || account.type == AccountType.CREDIT) {
-            "Edit loans, installments, informal debt, and receivables from the Debts tab."
-        }
-        require(!account.isDefault || account.type == AccountType.CASH) {
-            "The default account must stay a Cash account."
-        }
-        require(!account.isDefault || !account.archived) {
-            "The default Cash account cannot be archived."
-        }
-        require(
-            if (account.type == AccountType.CREDIT) {
-                account.openingBalanceCents in -Money.MAX_AMOUNT_CENTS..Money.MAX_AMOUNT_CENTS
+    suspend fun updateAccount(account: Account) = writeMutex.withLock {
+        inTransaction {
+            val current = dao.allAccounts().firstOrNull { it.id == account.id }?.toDomain()
+                ?: error("This account no longer exists.")
+            require(
+                current.type == AccountType.CASH ||
+                    current.type == AccountType.DEBIT_EWALLET ||
+                    current.type == AccountType.CREDIT,
+            ) {
+                "Edit loans, installments, informal debt, and receivables from the Debts tab."
+            }
+            require(account.type == current.type) {
+                "An account's type cannot change. Close it and add the correct account instead."
+            }
+            require(!current.isDefault || !account.archived) {
+                "The default Cash account cannot be archived."
+            }
+            val clean = account.name.trim()
+            val cleanLastFour = account.lastFour?.takeIf { it.isNotBlank() }?.takeLast(4)
+            require(clean.isNotEmpty()) { "Name the account." }
+            require(cleanLastFour == null || (cleanLastFour.length == 4 && cleanLastFour.all(Char::isDigit))) {
+                "Enter the last four card digits, or leave it blank."
+            }
+            val opening = if (current.openingLocked) {
+                require(account.openingBalanceCents == current.openingBalanceCents) {
+                    "The opening balance is locked. Use Reconcile balance to correct it."
+                }
+                current.openingBalanceCents
             } else {
-                account.openingBalanceCents in 0..Money.MAX_AMOUNT_CENTS
-            },
-        ) {
-            "Enter an opening balance up to \u20B1999,999.99."
-        }
-        require(
-            if (account.type == AccountType.CREDIT) {
-                account.creditLimitCents in 1..Money.MAX_AMOUNT_CENTS
+                require(
+                    if (current.type == AccountType.CREDIT) {
+                        account.openingBalanceCents in -Money.MAX_AMOUNT_CENTS..Money.MAX_AMOUNT_CENTS
+                    } else {
+                        account.openingBalanceCents in 0..Money.MAX_AMOUNT_CENTS
+                    },
+                ) {
+                    "Enter an opening balance up to \u20B1999,999.99."
+                }
+                account.openingBalanceCents
+            }
+            val limit = if (current.type == AccountType.CREDIT) {
+                val balance = accountBalanceFor(current.id)
+                val outstanding = balance.outstandingCents
+                require(account.creditLimitCents in 1..Money.MAX_AMOUNT_CENTS) {
+                    "Enter a credit limit up to \u20B1999,999.99."
+                }
+                require(account.creditLimitCents >= outstanding) {
+                    "The credit limit cannot be below the ${Money.formatPeso(outstanding)} outstanding."
+                }
+                account.creditLimitCents
             } else {
-                account.creditLimitCents == 0L
-            },
-        ) {
-            "Enter a credit limit up to \u20B1999,999.99."
+                0L
+            }
+            dao.upsertAccount(
+                current.copy(
+                    name = clean,
+                    openingBalanceCents = opening,
+                    creditLimitCents = limit,
+                    lastFour = cleanLastFour,
+                    openingLocked = true,
+                ).toEntity(),
+            )
         }
-        require(cleanLastFour == null || (cleanLastFour.length == 4 && cleanLastFour.all(Char::isDigit))) {
-            "Enter the last four card digits, or leave it blank."
-        }
-        dao.upsertAccount(
-            account.copy(
-                name = clean,
-                lastFour = cleanLastFour,
-                creditLimitCents = if (account.type == AccountType.CREDIT) account.creditLimitCents else 0,
-            ).toEntity(),
-        )
     }
 
-    suspend fun setAccountArchived(id: Long, archived: Boolean) {
-        val current = dao.allAccounts().firstOrNull { it.id == id } ?: return
-        require(!current.isDefault || !archived) {
-            "The default Cash account cannot be archived."
-        }
-        if (archived) {
-            require(dao.activeQuickTransactionsForAccount(id).isEmpty()) {
-                "This account is used by a one-tap action. Archive or edit that action first."
+    suspend fun setAccountArchived(id: Long, archived: Boolean) = writeMutex.withLock {
+        inTransaction {
+            val current = dao.allAccounts().firstOrNull { it.id == id } ?: return@inTransaction
+            require(!current.isDefault || !archived) {
+                "The default Cash account cannot be archived."
             }
-            require(dao.activeRecurringPaymentsForAccount(id).isEmpty()) {
-                "This account is used by a recurring bill. Archive or edit that bill first."
+            if (archived) {
+                val balance = accountBalanceFor(id)
+                require(balance.balanceCents == 0L) {
+                    when {
+                        balance.account.isLiability && balance.outstandingCents > 0 ->
+                            "Settle this debt or write off the remaining " +
+                                "${Money.formatPeso(balance.outstandingCents)} first."
+
+                        balance.account.isLiability ->
+                            "This card holds a ${Money.formatPeso(balance.balanceCents)} prepaid credit. " +
+                                "Use it or reconcile it to zero first."
+
+                        balance.account.type.isReceivable ->
+                            "Collect the remaining ${Money.formatPeso(balance.balanceCents)} " +
+                                "or write it off first."
+
+                        else ->
+                            "Move the remaining ${Money.formatPeso(balance.balanceCents)} out of " +
+                                "${balance.account.name} first."
+                    }
+                }
+                require(dao.activeQuickTransactionsForAccount(id).isEmpty()) {
+                    "This account is used by a one-tap action. Archive or edit that action first."
+                }
+                require(dao.activeRecurringPaymentsForAccount(id).isEmpty()) {
+                    "This account is used by a recurring bill. Archive or edit that bill first."
+                }
             }
+            dao.upsertAccount(current.copy(archived = archived))
         }
-        dao.upsertAccount(current.copy(archived = archived))
+    }
+
+    /**
+     * Records a signed correction so the calculated balance matches reality.
+     * The adjustment is a normal, visible row; the opening anchor never moves.
+     */
+    suspend fun reconcileAccount(
+        accountId: Long,
+        actualBalanceCents: Long,
+        reason: String,
+        note: String = "",
+        occurredAt: Long = now(),
+    ): Long = writeMutex.withLock {
+        inTransaction {
+            require(reason.isNotBlank()) { "Choose a reason for the correction." }
+            val current = accountBalanceFor(accountId)
+            require(!current.account.archived) {
+                "This account is closed. Restore it before reconciling."
+            }
+            if (current.account.type.isLiability && !current.account.isCredit) {
+                require(actualBalanceCents <= 0L) {
+                    "A debt cannot be overpaid. Enter the remaining balance or zero."
+                }
+            }
+            if (current.account.type.isReceivable) {
+                require(actualBalanceCents >= 0L) {
+                    "A receivable cannot be over-collected. Enter the amount still owed."
+                }
+            }
+            val delta = actualBalanceCents - current.balanceCents
+            require(delta != 0L) { "The balance already matches." }
+            addEntry(
+                type = TransactionType.ADJUSTMENT,
+                amountCents = delta,
+                accountId = accountId,
+                categoryId = null,
+                transferAccountId = null,
+                goalId = null,
+                description = listOf(reason.trim(), note.trim())
+                    .filter { it.isNotBlank() }
+                    .joinToString(" \u00B7 "),
+                occurredAt = occurredAt,
+                lightRow = true,
+            )
+        }
+    }
+
+    /**
+     * Clears an uncollectible balance and closes the account in one honest move.
+     * A liability write-off raises net; a receivable write-off leaves net alone.
+     */
+    suspend fun writeOffAccount(
+        accountId: Long,
+        reason: String,
+        note: String = "",
+    ) = writeMutex.withLock {
+        inTransaction {
+            require(reason.isNotBlank()) { "Choose a reason for the write-off." }
+            val current = accountBalanceFor(accountId)
+            require(current.account.isLiability || current.account.type.isReceivable) {
+                "Only a debt or receivable can be written off."
+            }
+            require(current.balanceCents != 0L) { "There is nothing to write off." }
+            val delta = -current.balanceCents
+            addEntry(
+                type = TransactionType.ADJUSTMENT,
+                amountCents = delta,
+                accountId = accountId,
+                categoryId = null,
+                transferAccountId = null,
+                goalId = null,
+                description = listOf("Write-off", reason.trim(), note.trim())
+                    .filter { it.isNotBlank() }
+                    .joinToString(" \u00B7 "),
+                occurredAt = now(),
+                lightRow = true,
+            )
+            val updated = dao.allAccounts().firstOrNull { it.id == accountId } ?: return@inTransaction
+            dao.upsertAccount(updated.copy(archived = true))
+        }
     }
 
     suspend fun addGoal(name: String, targetCents: Long): Long {
@@ -906,9 +1392,17 @@ class FinanceRepository(
         dao.upsertGoal(goal.copy(name = goal.name.trim()).toEntity())
     }
 
-    suspend fun setGoalArchived(id: Long, archived: Boolean) {
-        val current = dao.allGoals().firstOrNull { it.id == id } ?: return
-        dao.upsertGoal(current.copy(archived = archived))
+    suspend fun setGoalArchived(id: Long, archived: Boolean) = writeMutex.withLock {
+        inTransaction {
+            val current = dao.allGoals().firstOrNull { it.id == id } ?: return@inTransaction
+            if (archived) {
+                val saved = goalSaved(id)
+                require(saved == 0L) {
+                    "Move the ${Money.formatPeso(saved)} saved in ${current.name} back to an account first."
+                }
+            }
+            dao.upsertGoal(current.copy(archived = archived))
+        }
     }
 
     suspend fun addQuickTransaction(
@@ -1002,6 +1496,7 @@ class FinanceRepository(
             )
 
             TransactionType.TRANSFER -> error("One-tap actions are expenses or income.")
+            TransactionType.ADJUSTMENT -> error("One-tap actions are expenses or income.")
         }
         return QuickLogResult(
             entryId = entryId,
@@ -1088,7 +1583,8 @@ class FinanceRepository(
                     index,
                 ),
                 nextOccurrenceIndex = index,
-                lastPaidForDueAt = null,
+                lastPaidForDueAt = current.lastPaidForDueAt,
+                lastPaidAt = current.lastPaidAt,
             )
         } else {
             payment.copy(
@@ -1117,6 +1613,7 @@ class FinanceRepository(
         occurredAt: Long = now(),
         lightRow: Boolean = true,
     ): RecurringPaymentResult = writeMutex.withLock {
+        inTransaction {
         val current = dao.recurringPaymentFor(paymentId)?.toDomain()
             ?: error("This recurring bill no longer exists.")
         require(!current.archived) { "Restore this bill before paying it." }
@@ -1148,6 +1645,7 @@ class FinanceRepository(
             occurredAt = occurredAt,
             lightRow = lightRow,
             recurringPaymentId = current.id,
+            recurringDueAt = current.nextDueAt,
         )
         val nextIndex = current.nextOccurrenceIndex + 1
         dao.upsertRecurringPayment(
@@ -1166,19 +1664,82 @@ class FinanceRepository(
             previousLastPaidForDueAt = current.lastPaidForDueAt,
             previousLastPaidAt = current.lastPaidAt,
         )
+        }
     }
 
     suspend fun undoRecurringPayment(result: RecurringPaymentResult) = writeMutex.withLock {
-        dao.deleteEntry(result.entryId)
-        val current = dao.recurringPaymentFor(result.schedule.id)?.toDomain() ?: return@withLock
-        dao.upsertRecurringPayment(
-            current.copy(
-                nextOccurrenceIndex = result.previousNextOccurrenceIndex,
-                nextDueAt = result.previousNextDueAt,
-                lastPaidForDueAt = result.previousLastPaidForDueAt,
-                lastPaidAt = result.previousLastPaidAt,
-            ).toEntity(),
-        )
+        inTransaction {
+            val deleted = dao.entryFor(result.entryId)?.toDomain()
+            dao.deleteEntry(result.entryId)
+            if (deleted != null) {
+                dao.insertRevision(
+                    revisionEntity(
+                        entryId = deleted.id,
+                        action = EntryRevisionAction.DELETE,
+                        reason = "Undo bill payment",
+                        before = deleted.toSnapshot(),
+                        after = null,
+                    ),
+                )
+            }
+            val current = dao.recurringPaymentFor(result.schedule.id)?.toDomain() ?: return@inTransaction
+            dao.upsertRecurringPayment(
+                current.copy(
+                    nextOccurrenceIndex = result.previousNextOccurrenceIndex,
+                    nextDueAt = result.previousNextDueAt,
+                    lastPaidForDueAt = result.previousLastPaidForDueAt,
+                    lastPaidAt = result.previousLastPaidAt,
+                ).toEntity(),
+            )
+        }
+    }
+
+    /** Reverses the most recent payment for a bill and restores its cycle. */
+    suspend fun reverseLatestBillPayment(paymentId: Long, reason: String? = null) = writeMutex.withLock {
+        inTransaction {
+            val bill = dao.recurringPaymentFor(paymentId)?.toDomain()
+                ?: error("This recurring bill no longer exists.")
+            val entries = dao.entriesForRecurringPayment(paymentId)
+                .map { it.toDomain() }
+            val latest = entries.maxWithOrNull(
+                compareBy<LedgerEntry> { it.createdAt }.thenBy { it.id },
+            ) ?: error("This bill has no payment to reverse.")
+            if (bill.lastPaidAt != latest.occurredAt) {
+                error("Only the most recent bill payment can be reversed.")
+            }
+            val dueAt = latest.recurringDueAt
+                ?: error("This payment predates the bill history. Adjust the bill schedule manually.")
+            require(bill.lastPaidForDueAt == dueAt) {
+                "Only the most recent bill payment can be reversed."
+            }
+            val index = recurringIndexFor(bill, dueAt)
+            dao.insertRevision(
+                revisionEntity(
+                    entryId = latest.id,
+                    action = EntryRevisionAction.DELETE,
+                    reason = reason ?: "Bill payment reversed",
+                    before = latest.toSnapshot(),
+                    after = null,
+                ),
+            )
+            dao.deleteEntry(latest.id)
+            dao.upsertRecurringPayment(
+                bill.copy(
+                    nextDueAt = dueAt,
+                    nextOccurrenceIndex = index,
+                    lastPaidForDueAt = null,
+                    lastPaidAt = null,
+                ).toEntity(),
+            )
+        }
+    }
+
+    private fun recurringIndexFor(bill: RecurringPayment, dueAt: Long): Int {
+        var index = 0
+        while (index < 10_000 && RecurringMath.occurrenceAt(bill, index) < dueAt) {
+            index++
+        }
+        return index
     }
 
     suspend fun skipRecurring(paymentId: Long): RecurringPayment = writeMutex.withLock {
@@ -1271,12 +1832,20 @@ class FinanceRepository(
             "Enter an amount between \u20B10.01 and \u20B1999,999.99."
         }
         require(dao.allAccounts().any { account ->
+            val accountType = AccountType.fromStorage(account.type)
             account.id == accountId &&
                 !account.archived &&
-                (AccountType.fromStorage(account.type).isLiquid ||
-                    AccountType.fromStorage(account.type) == AccountType.CREDIT)
+                if (type == TransactionType.INCOME) {
+                    accountType.isLiquid
+                } else {
+                    accountType.isLiquid || accountType == AccountType.CREDIT
+                }
         }) {
-            "Choose an active cash, bank, or card account."
+            if (type == TransactionType.INCOME) {
+                "Income must land in an active cash or bank account."
+            } else {
+                "Choose an active cash, bank, or card account."
+            }
         }
         if (categoryId != null) {
             require(type == TransactionType.EXPENSE) { "Only expenses use a category." }
@@ -1305,6 +1874,10 @@ class FinanceRepository(
     suspend fun setBillReminderTime(hour: Int, minute: Int) {
         setSetting(SettingsKeys.BILL_REMINDER_HOUR, hour.coerceIn(0, 23).toString())
         setSetting(SettingsKeys.BILL_REMINDER_MINUTE, minute.coerceIn(0, 59).toString())
+    }
+
+    companion object {
+        const val ENTRY_EDIT_WINDOW_MS = 24L * 60L * 60L * 1000L
     }
 
 }

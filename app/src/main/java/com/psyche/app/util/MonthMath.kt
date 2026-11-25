@@ -11,6 +11,7 @@ data class MonthSummary(
     val month: YearMonth,
     val spentCents: Long,
     val incomeCents: Long,
+    val adjustmentsCents: Long,
     val changeCents: Long,
     val entryCount: Int,
     val updatedAt: Long?,
@@ -44,10 +45,14 @@ object MonthMath {
                 TransactionType.EXPENSE -> entry.amountCents
                 TransactionType.TRANSFER -> entry.interestCents
                 TransactionType.INCOME -> 0L
+                TransactionType.ADJUSTMENT -> 0L
             }
         }
         val incomeCents = monthEntries
             .filter { it.type == TransactionType.INCOME }
+            .sumOf { it.amountCents }
+        val adjustmentsCents = monthEntries
+            .filter { it.type == TransactionType.ADJUSTMENT }
             .sumOf { it.amountCents }
         val changeCents = monthEntries.sumOf { entry ->
             PositionMath.netEffectCents(entry, activeAccountIds, activeGoalIds)
@@ -56,6 +61,7 @@ object MonthMath {
             month = month,
             spentCents = spentCents,
             incomeCents = incomeCents,
+            adjustmentsCents = adjustmentsCents,
             changeCents = changeCents,
             entryCount = monthEntries.size,
             updatedAt = monthEntries.maxOfOrNull { it.occurredAt },

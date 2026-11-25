@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -178,6 +179,7 @@ fun ActivityScreen(
                                     TransactionType.EXPENSE -> row.entry.amountCents
                                     TransactionType.TRANSFER -> row.entry.interestCents
                                     TransactionType.INCOME -> 0L
+                                    TransactionType.ADJUSTMENT -> 0L
                                 }
                             },
                         )
@@ -195,7 +197,7 @@ fun ActivityScreen(
             item {
                 Spacer(Modifier.height(28.dp))
                 MonoText(
-                    text = "RUNNING NET IS THE SAME ACTIVE-ACCOUNT POSITION AS THE PASS. CARD AND DEBT PRINCIPAL PAYMENTS, TRANSFERS, AND GOAL CONTRIBUTIONS DO NOT CHANGE IT; INTEREST DOES.",
+                    text = "RUNNING NET IS THE SAME ACTIVE-ACCOUNT POSITION AS THE PASS. CARD AND DEBT PRINCIPAL PAYMENTS, TRANSFERS, AND GOAL CONTRIBUTIONS DO NOT CHANGE IT; INTEREST AND BALANCE ADJUSTMENTS DO.",
                     color = palette.faint,
                     style = PassType.monoMicro.copy(fontSize = 7.sp, letterSpacing = 0.5.sp),
                     maxLines = 3,
@@ -242,6 +244,22 @@ private fun ActivitySummary(
             Spacer(Modifier.height(10.dp))
             Hairline(color = palette.boardLine)
             Spacer(Modifier.height(10.dp))
+            if (summary.adjustmentsCents != 0L) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MonoText(
+                        text = "BALANCE ADJUSTMENTS",
+                        color = palette.faint,
+                        style = PassType.monoMicro.copy(fontSize = 7.sp),
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = Money.formatPeso(summary.adjustmentsCents, showPlus = true),
+                        style = PassType.monoDataSmall.copy(fontSize = 8.sp),
+                        color = if (summary.adjustmentsCents < 0) palette.danger else palette.accentText,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             Row {
                 MonoText(
                     text = "NET NOW ${Money.formatPeso(position.netCents)}",

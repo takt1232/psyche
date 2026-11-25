@@ -80,7 +80,8 @@ fun CaptureContent(
     val palette = LocalPsychePalette.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val accounts = state.snapshot.activeSpendAccounts
+    val spendAccounts = state.snapshot.activeSpendAccounts
+    val incomeAccounts = state.snapshot.activeLiquidAccounts
     val categories = state.snapshot.activeCategories
 
     var rawAmount by rememberSaveable { mutableStateOf("") }
@@ -100,6 +101,7 @@ fun CaptureContent(
     var categoryName by remember { mutableStateOf("Uncategorized") }
 
     val type = CaptureType.valueOf(typeName)
+    val accounts = if (type == CaptureType.INCOME) incomeAccounts else spendAccounts
     val selectedAccount = accounts.firstOrNull { it.id == accountId }
     val selectedCategory = categories.firstOrNull { it.id == categoryId }
     val availableCents = state.accountBalances
@@ -132,6 +134,12 @@ fun CaptureContent(
                 ?.takeIf { id -> categories.any { it.id == id } }
                 ?: 0L
             defaultsApplied = true
+        }
+    }
+
+    LaunchedEffect(type) {
+        if (accounts.none { it.id == accountId }) {
+            accountId = accounts.firstOrNull()?.id ?: -1L
         }
     }
 

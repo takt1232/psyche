@@ -39,6 +39,7 @@ object Money {
             TransactionMarker.EXPENSE -> "$MINUS$body"
             TransactionMarker.INCOME -> "+$body"
             TransactionMarker.TRANSFER -> "\u21C4$body"
+            TransactionMarker.ADJUSTMENT -> if (cents < 0) "$MINUS$body" else "+$body"
         }
     }
 
@@ -134,4 +135,4 @@ object Money {
     fun backspace(current: String): String = current.dropLast(1)
 }
 
-enum class TransactionMarker { EXPENSE, INCOME, TRANSFER }
+enum class TransactionMarker { EXPENSE, INCOME, TRANSFER, ADJUSTMENT }

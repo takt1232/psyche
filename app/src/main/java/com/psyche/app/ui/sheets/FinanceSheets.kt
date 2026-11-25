@@ -64,6 +64,9 @@ import com.psyche.app.R
 import com.psyche.app.data.Account
 import com.psyche.app.data.AccountType
 import com.psyche.app.data.Category
+import com.psyche.app.data.EntryRevision
+import com.psyche.app.data.EntryRevisionAction
+import com.psyche.app.data.FinanceRepository
 import com.psyche.app.data.LedgerEntry
 import com.psyche.app.data.MAX_QUICK_ACTIONS
 import com.psyche.app.data.QuickTransaction
@@ -89,6 +92,7 @@ import com.psyche.app.ui.theme.LocalPsychePalette
 import com.psyche.app.ui.theme.PassType
 import com.psyche.app.util.AccountBalance
 import com.psyche.app.util.ActivityRow
+import com.psyche.app.util.DebtSummary
 import com.psyche.app.util.Formats
 import com.psyche.app.util.GoalProgress
 import com.psyche.app.util.Money
@@ -395,7 +399,9 @@ private fun fieldColors(): TextFieldColors {
 fun AccountEditorSheet(
     viewModel: FinanceViewModel,
     account: Account?,
+    balance: AccountBalance? = null,
     initialType: AccountType? = null,
+    onReconcile: ((Account) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalPsychePalette.current
@@ -484,7 +490,7 @@ fun AccountEditorSheet(
                 ChoiceChip(
                     label = option.label,
                     selected = option == type,
-                    enabled = !isDefaultAccount,
+                    enabled = account == null && !isDefaultAccount,
                     onClick = {
                         typeName = option.name
                         error = null
@@ -495,7 +501,7 @@ fun AccountEditorSheet(
         Spacer(Modifier.height(8.dp))
         Text(
             text = if (isDefaultAccount) {
-                "This is the default Cash account. It stays Cash, stays in the balance, and cannot be archived; set its opening balance to the cash you actually hold."
+                "This is the default Cash account. It stays Cash, stays in the balance, and cannot be archived; set its starting balance before the first entry, then use Reconcile for corrections."
             } else {
                 when (type) {
                     AccountType.CASH -> "Physical wallet. Counts in your money."
@@ -511,34 +517,88 @@ fun AccountEditorSheet(
             color = palette.muted,
         )
         Spacer(Modifier.height(14.dp))
-        MoneyField(
-            label = when {
-                isCredit -> "Outstanding now (optional)"
-                account == null -> "Opening balance (optional)"
-                else -> "Opening balance"
-            },
-            value = opening,
-            onValueChange = {
-                opening = it
-                openingTouched = true
-                error = null
-            },
-            supporting = if (isCredit) {
-                val prepaid = account?.openingBalanceCents?.takeIf { it > 0 && !openingTouched }
-                if (prepaid != null) {
-                    "This card has a ${Money.formatPeso(prepaid)} prepaid balance. Leave blank to keep it."
-                } else {
-                    "What you owe on the card today. Leave blank if it is paid off."
+        if (account != null && account.openingLocked) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = palette.boardRow,
+                border = BorderStroke(1.dp, palette.boardLine),
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    MonoText(
+                        text = "OPENING ANCHOR",
+                        color = palette.faint,
+                        style = PassType.monoMicro.copy(letterSpacing = 1.sp),
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = Money.formatPeso(account.openingBalanceCents),
+                        style = PassType.monoData.copy(fontSize = 18.sp),
+                        color = palette.onGround,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        MonoText(
+                            text = "CALCULATED",
+                            color = palette.faint,
+                            style = PassType.monoMicro.copy(letterSpacing = 1.sp),
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = balance?.let { Money.formatPeso(it.balanceCents) } ?: "\u2014",
+                            style = PassType.monoData.copy(fontSize = 13.sp),
+                            color = palette.onGround,
+                        )
+                    }
+                    if (onReconcile != null) {
+                        Spacer(Modifier.height(8.dp))
+                        SecondaryAction(
+                            text = if (isCredit) "Update outstanding" else "Reconcile balance",
+                            onClick = { onReconcile(account) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    MonoText(
+                        text = "THE ANCHOR IS FIXED AFTER SETUP. CORRECTIONS ARE RECORDED AS VISIBLE ADJUSTMENTS.",
+                        color = palette.faint,
+                        style = PassType.monoMicro.copy(fontSize = 7.sp),
+                        maxLines = 2,
+                    )
                 }
-            } else {
-                "What the account holds now. Leave blank for \u20B10."
-            },
-            error = if (opening.isNotBlank() && openingParsed == null) {
-                "Use a valid amount."
-            } else {
-                null
-            },
-        )
+            }
+        } else {
+            MoneyField(
+                label = when {
+                    isCredit -> "Outstanding now (optional)"
+                    account == null -> "Opening balance (optional)"
+                    else -> "Starting balance"
+                },
+                value = opening,
+                onValueChange = {
+                    opening = it
+                    openingTouched = true
+                    error = null
+                },
+                supporting = if (isCredit) {
+                    val prepaid = account?.openingBalanceCents?.takeIf { it > 0 && !openingTouched }
+                    if (prepaid != null) {
+                        "This card has a ${Money.formatPeso(prepaid)} prepaid balance. Leave blank to keep it."
+                    } else {
+                        "What you owe on the card today. Leave blank if it is paid off."
+                    }
+                } else if (account != null) {
+                    "Set this once. It locks when you save."
+                } else {
+                    "What the account holds now. Leave blank for \u20B10."
+                },
+                error = if (opening.isNotBlank() && openingParsed == null) {
+                    "Use a valid amount."
+                } else {
+                    null
+                },
+            )
+        }
         if (isCredit) {
             Spacer(Modifier.height(10.dp))
             MoneyField(
@@ -606,6 +666,7 @@ fun AccountEditorSheet(
                     account?.type == AccountType.CREDIT &&
                     account.openingBalanceCents > 0
                 val openCents = when {
+                    account != null && account.openingLocked -> account.openingBalanceCents
                     keepPrepaid -> account.openingBalanceCents
                     isCredit -> -enteredOpening
                     else -> enteredOpening
@@ -664,23 +725,40 @@ fun AccountEditorSheet(
                     modifier = Modifier.fillMaxWidth(),
                 )
             } else {
-                DangerAction(
-                    text = "Archive account",
-                    onClick = {
-                        scope.launch {
-                            viewModel.archiveAccount(account)
-                                .onSuccess { onDismiss() }
-                                .onFailure {
-                                    viewModel.notify(
-                                        it.message ?: "Couldn't archive the account.",
-                                    )
-                                }
-                        }
-                    },
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                )
+                val canArchive = balance != null && balance.balanceCents == 0L
+                if (canArchive) {
+                    DangerAction(
+                        text = "Archive account",
+                        onClick = {
+                            scope.launch {
+                                viewModel.archiveAccount(account)
+                                    .onSuccess { onDismiss() }
+                                    .onFailure {
+                                        viewModel.notify(
+                                            it.message ?: "Couldn't archive the account.",
+                                        )
+                                    }
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    )
+                } else {
+                    MonoText(
+                        text = if (isCredit) {
+                            "ARCHIVE IS AVAILABLE AT A ZERO CARD BALANCE. " +
+                                "USE THE PREPAID AMOUNT OR RECONCILE IT TO \u20B10 FIRST."
+                        } else {
+                            "ARCHIVE IS AVAILABLE WHEN THE BALANCE IS \u20B10. " +
+                                "MOVE THE REMAINING " +
+                                "${balance?.let { Money.formatPeso(it.balanceCents) } ?: "BALANCE"} OUT FIRST."
+                        },
+                        color = palette.faint,
+                        style = PassType.monoMicro.copy(fontSize = 7.sp),
+                        maxLines = 2,
+                    )
+                }
                 MonoText(
-                    text = "Archiving hides the account from capture and excludes its balance from totals. Its entries stay in the record.",
+                    text = "Archived accounts stay out of capture and totals. Their history remains in the record.",
                     color = palette.faint,
                     style = PassType.monoMicro.copy(fontSize = 7.sp),
                 )
@@ -690,9 +768,215 @@ fun AccountEditorSheet(
 }
 
 @Composable
+fun ReconcileSheet(
+    viewModel: FinanceViewModel,
+    account: Account,
+    balance: AccountBalance?,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalPsychePalette.current
+    val scope = rememberCoroutineScope()
+    val isCredit = account.type == AccountType.CREDIT
+    val isDebt = account.type.isLiability && !isCredit
+    val isReceivable = account.type.isReceivable
+    var amount by rememberSaveable { mutableStateOf("") }
+    var cardOwed by rememberSaveable { mutableStateOf(true) }
+    var reason by rememberSaveable {
+        mutableStateOf(
+            when {
+                isCredit -> "Card correction"
+                isReceivable -> "Collection correction"
+                else -> "Cash count"
+            },
+        )
+    }
+    var note by rememberSaveable { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val parsed = parseAccountAmount(amount)
+    val currentCents = balance?.balanceCents ?: account.openingBalanceCents
+    val targetCents = when {
+        isCredit -> if (cardOwed) -(parsed ?: 0L) else (parsed ?: 0L)
+        isDebt -> -(parsed ?: 0L)
+        else -> parsed ?: 0L
+    }
+    val delta = targetCents - currentCents
+    val reasons = when {
+        isCredit -> listOf("Card correction", "Missed charge", "Refund", "Other")
+        isReceivable -> listOf("Collection correction", "Write-off", "Other")
+        isDebt -> listOf("Payment correction", "Write-off", "Other")
+        else -> listOf("Cash count", "Missed expense", "Bank correction", "Other")
+    }
+
+    SheetFrame(onDismiss = onDismiss) {
+        SheetHeader(
+            eyebrow = "Recorded correction",
+            title = if (isCredit) "UPDATE OUTSTANDING" else "RECONCILE",
+            onClose = onDismiss,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Enter what is actually there. The difference is posted as a visible adjustment; the opening anchor never changes.",
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.muted,
+        )
+        Spacer(Modifier.height(14.dp))
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = palette.boardRow,
+            border = BorderStroke(1.dp, palette.boardLine),
+        ) {
+            Column(Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MonoText(
+                        text = "APP SAYS",
+                        color = palette.faint,
+                        style = PassType.monoMicro.copy(letterSpacing = 1.sp),
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = Money.formatPeso(currentCents),
+                        style = PassType.monoData.copy(fontSize = 15.sp),
+                        color = palette.onGround,
+                    )
+                }
+                if (delta != 0L) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        MonoText(
+                            text = "CORRECTION",
+                            color = palette.faint,
+                            style = PassType.monoMicro.copy(letterSpacing = 1.sp),
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = Money.formatPeso(delta, showPlus = true),
+                            style = PassType.monoData.copy(fontSize = 15.sp),
+                            color = if (delta < 0) palette.danger else palette.accentText,
+                        )
+                    }
+                }
+            }
+        }
+        if (isCredit) {
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ChoiceChip(
+                    label = "I owe",
+                    selected = cardOwed,
+                    onClick = { cardOwed = true; error = null },
+                )
+                ChoiceChip(
+                    label = "Card has credit",
+                    selected = !cardOwed,
+                    onClick = { cardOwed = false; error = null },
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        MoneyField(
+            label = when {
+                isCredit && cardOwed -> "Outstanding now"
+                isCredit -> "Prepaid balance"
+                isDebt -> "Remaining balance"
+                isReceivable -> "Still owed to you"
+                else -> "Counted balance"
+            },
+            value = amount,
+            onValueChange = {
+                amount = it
+                error = null
+            },
+            supporting = when {
+                isCredit && cardOwed -> "What you owe today. Leave blank if paid off."
+                isCredit -> "Credit sitting on the card."
+                else -> "Leave blank for \u20B10."
+            },
+            error = if (amount.isNotBlank() && parsed == null) "Use a valid amount." else null,
+        )
+        Spacer(Modifier.height(12.dp))
+        MonoText(
+            text = "REASON",
+            color = palette.faint,
+            style = PassType.monoLabel.copy(letterSpacing = 1.1.sp),
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            reasons.forEach { option ->
+                ChoiceChip(
+                    label = option,
+                    selected = reason == option,
+                    onClick = { reason = option; error = null },
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        NoteField(
+            value = note,
+            onValueChange = { note = it },
+            label = "Note (optional)",
+        )
+        if (error != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = error ?: "",
+                style = PassType.monoDataSmall,
+                color = palette.danger,
+            )
+        }
+        Spacer(Modifier.height(18.dp))
+        PrimaryAction(
+            text = when {
+                saving -> "Recording\u2026"
+                else -> "Record correction"
+            },
+            onClick = {
+                if (parsed == null) {
+                    error = "Enter a valid amount."
+                    return@PrimaryAction
+                }
+                if (delta == 0L) {
+                    error = "The balance already matches."
+                    return@PrimaryAction
+                }
+                saving = true
+                error = null
+                scope.launch {
+                    viewModel.reconcileAccount(
+                        accountId = account.id,
+                        actualBalanceCents = targetCents,
+                        reason = reason,
+                        note = note.trim(),
+                    ).onSuccess { onDismiss() }
+                        .onFailure { error = it.message ?: "Couldn't record the correction." }
+                    saving = false
+                }
+            },
+            enabled = !saving && parsed != null && delta != 0L,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        MonoText(
+            text = "THIS ADJUSTMENT IS COUNTED IN NET BUT NOT AS SPENDING OR INCOME.",
+            color = palette.faint,
+            style = PassType.monoMicro.copy(fontSize = 7.sp),
+            maxLines = 2,
+        )
+    }
+}
+
+@Composable
 fun GoalEditorSheet(
     viewModel: FinanceViewModel,
     goal: SavingsGoal?,
+    savedCents: Long = 0L,
+    onRelease: ((SavingsGoal) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalPsychePalette.current
@@ -780,17 +1064,224 @@ fun GoalEditorSheet(
                     modifier = Modifier.fillMaxWidth(),
                 )
             } else {
-                DangerAction(
-                    text = "Archive goal",
-                    onClick = {
-                        scope.launch {
-                            viewModel.archiveGoal(goal).onSuccess { onDismiss() }
-                        }
-                    },
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                if (savedCents > 0L) {
+                    SecondaryAction(
+                        text = "Return ${Money.formatPeso(savedCents)} to an account",
+                        onClick = {
+                            if (onRelease != null) {
+                                onRelease(goal)
+                            } else {
+                                scope.launch {
+                                    viewModel.notify("Choose an account to return the money.")
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    MonoText(
+                        text = "A GOAL WITH SAVINGS CANNOT BE ARCHIVED. RETURN THE MONEY FIRST.",
+                        color = palette.faint,
+                        style = PassType.monoMicro.copy(fontSize = 7.sp),
+                        maxLines = 2,
+                    )
+                } else {
+                    DangerAction(
+                        text = "Archive goal",
+                        onClick = {
+                            scope.launch {
+                                viewModel.archiveGoal(goal).onSuccess { onDismiss() }
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun GoalReleaseSheet(
+    viewModel: FinanceViewModel,
+    goal: GoalProgress,
+    accounts: List<Account>,
+    lastAccountId: Long?,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalPsychePalette.current
+    val scope = rememberCoroutineScope()
+    var accountId by rememberSaveable {
+        mutableStateOf(
+            lastAccountId?.takeIf { id -> accounts.any { it.id == id } }
+                ?: accounts.firstOrNull()?.id
+                ?: -1L,
+        )
+    }
+    var note by rememberSaveable { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val account = accounts.firstOrNull { it.id == accountId }
+    val saved = goal.savedCents
+
+    SheetFrame(onDismiss = onDismiss) {
+        SheetHeader(
+            eyebrow = "Close a savings goal",
+            title = "RETURN MONEY",
+            onClose = onDismiss,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Return the full ${Money.formatPeso(saved)} to a cash or bank account and close this goal. The move is net-neutral and stays in the record.",
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.muted,
+        )
+        Spacer(Modifier.height(14.dp))
+        MonoText(
+            text = "TO ACCOUNT",
+            color = palette.faint,
+            style = PassType.monoLabel.copy(letterSpacing = 1.1.sp),
+        )
+        Spacer(Modifier.height(6.dp))
+        if (accounts.isEmpty()) {
+            Text(
+                text = "Add a cash or bank account first.",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.danger,
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                accounts.forEach { option ->
+                    ChoiceChip(
+                        label = option.name,
+                        selected = option.id == accountId,
+                        onClick = { accountId = option.id; error = null },
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        NoteField(value = note, onValueChange = { note = it })
+        if (error != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = error ?: "",
+                style = PassType.monoDataSmall,
+                color = palette.danger,
+            )
+        }
+        Spacer(Modifier.height(18.dp))
+        PrimaryAction(
+            text = if (saving) "Returning\u2026" else "Return and close",
+            onClick = {
+                if (account == null) {
+                    error = "Choose an account."
+                    return@PrimaryAction
+                }
+                saving = true
+                error = null
+                scope.launch {
+                    viewModel.releaseGoal(
+                        goalId = goal.goal.id,
+                        accountId = account.id,
+                        amountCents = saved,
+                        note = note.trim(),
+                        closeGoal = true,
+                    ).onSuccess { onDismiss() }
+                        .onFailure { error = it.message ?: "Couldn't return the money." }
+                    saving = false
+                }
+            },
+            enabled = !saving && account != null && saved > 0L,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+fun WriteOffSheet(
+    viewModel: FinanceViewModel,
+    summary: DebtSummary,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalPsychePalette.current
+    val scope = rememberCoroutineScope()
+    var reason by rememberSaveable { mutableStateOf("Uncollectible") }
+    var note by rememberSaveable { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val reasons = listOf("Uncollectible", "Forgiven", "Settled differently", "Other")
+
+    SheetFrame(onDismiss = onDismiss) {
+        SheetHeader(
+            eyebrow = "Close an unrecoverable balance",
+            title = if (summary.isReceivable) "WRITE OFF" else "FORGIVE DEBT",
+            onClose = onDismiss,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = if (summary.isReceivable) {
+                "Clear the ${Money.formatPeso(summary.balanceCents)} still owed to you. It is excluded from net either way, but the write-off is recorded."
+            } else {
+                "Clear the ${Money.formatPeso(summary.balanceCents)} still owed. This raises your net position because the debt no longer exists."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.muted,
+        )
+        Spacer(Modifier.height(14.dp))
+        MonoText(
+            text = "REASON",
+            color = palette.faint,
+            style = PassType.monoLabel.copy(letterSpacing = 1.1.sp),
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            reasons.forEach { option ->
+                ChoiceChip(
+                    label = option,
+                    selected = reason == option,
+                    onClick = { reason = option; error = null },
                 )
             }
         }
+        Spacer(Modifier.height(12.dp))
+        NoteField(value = note, onValueChange = { note = it })
+        if (error != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = error ?: "",
+                style = PassType.monoDataSmall,
+                color = palette.danger,
+            )
+        }
+        Spacer(Modifier.height(18.dp))
+        DangerAction(
+            text = if (saving) "Writing off\u2026" else "Write off and close",
+            onClick = {
+                saving = true
+                error = null
+                scope.launch {
+                    viewModel.writeOffAccount(
+                        accountId = summary.account.id,
+                        reason = reason,
+                        note = note.trim(),
+                    ).onSuccess { onDismiss() }
+                        .onFailure { error = it.message ?: "Couldn't write off the balance." }
+                    saving = false
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -1245,12 +1736,28 @@ fun EntryDetailSheet(
         mutableStateOf(if (entry.interestCents > 0) Money.inputValue(entry.interestCents) else "")
     }
     var occurredAt by rememberSaveable { mutableStateOf(entry.occurredAt) }
+    var reason by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
+    var revisions by remember { mutableStateOf<List<EntryRevision>>(emptyList()) }
     val amountParsed = Money.parse(amount)
     val interestParsed = if (interest.isBlank()) 0L else Money.parse(interest)
     val isGoalContribution = entry.goalId != null
-    val isAccountTransfer = entry.type == TransactionType.TRANSFER && !isGoalContribution
+    val isGoalWithdrawal = entry.type == TransactionType.TRANSFER && entry.fromGoalId != null
+    val isAccountTransfer =
+        entry.type == TransactionType.TRANSFER && !isGoalContribution && !isGoalWithdrawal
+    val isAdjustment = entry.type == TransactionType.ADJUSTMENT
+    val isBillPayment = entry.recurringPaymentId != null
+    val needsReason =
+        System.currentTimeMillis() - entry.createdAt > FinanceRepository.ENTRY_EDIT_WINDOW_MS
+    val reasons = listOf(
+        "Wrong amount",
+        "Wrong account",
+        "Wrong date",
+        "Duplicate",
+        "Missed entry",
+        "Other",
+    )
     val accounts = state.snapshot.accounts.filter {
         !it.archived || it.id == entry.accountId || it.id == entry.transferAccountId
     }
@@ -1264,6 +1771,7 @@ fun EntryDetailSheet(
 
     LaunchedEffect(entry.id) {
         viewModel.markSeen(entry)
+        viewModel.revisionsFor(entry.id).onSuccess { revisions = it }
     }
 
     SheetFrame(onDismiss = onDismiss) {
@@ -1390,28 +1898,143 @@ fun EntryDetailSheet(
                     }
                 }
             }
+            if (needsReason) {
+                Spacer(Modifier.height(12.dp))
+                Hairline(color = palette.boardLine)
+                Spacer(Modifier.height(8.dp))
+                MonoText(
+                    text = "THIS ENTRY IS OLDER THAN 24 HOURS. CHOOSE WHY IT IS CHANGING.",
+                    color = palette.accentText,
+                    style = PassType.monoMicro.copy(fontSize = 7.sp),
+                    maxLines = 2,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    reasons.forEach { option ->
+                        ChoiceChip(
+                            label = option,
+                            selected = reason == option,
+                            onClick = { reason = option; error = null },
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PrimaryAction(
-                    text = "Edit entry",
-                    onClick = { editing = true },
-                    modifier = Modifier.weight(1f),
-                )
-                SecondaryAction(
-                    text = "Delete",
-                    onClick = {
-                        viewModel.deleteEntry(entry)
-                        onDismiss()
-                    },
-                    modifier = Modifier.weight(1f),
+                if (!isAdjustment) {
+                    PrimaryAction(
+                        text = "Edit entry",
+                        onClick = { editing = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (!isBillPayment) {
+                    SecondaryAction(
+                        text = "Delete",
+                        onClick = {
+                            if (needsReason && reason.isBlank()) {
+                                error = "Choose a reason before deleting."
+                            } else {
+                                viewModel.deleteEntry(
+                                    entry,
+                                    reason.takeIf { needsReason },
+                                )
+                                onDismiss()
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            if (error != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = error ?: "",
+                    style = PassType.monoDataSmall,
+                    color = palette.danger,
                 )
             }
-            Spacer(Modifier.height(8.dp))
-            MonoText(
-                text = "DELETING LEAVES AN UNDO IN THE SNACKBAR.",
-                color = palette.faint,
-                style = PassType.monoMicro.copy(fontSize = 7.sp),
-            )
+            if (isAdjustment) {
+                Spacer(Modifier.height(8.dp))
+                MonoText(
+                    text = "AN ADJUSTMENT'S AMOUNT, ACCOUNT, AND DATE ARE FIXED. DELETE IT IF IT IS WRONG, THEN RECONCILE AGAIN.",
+                    color = palette.faint,
+                    style = PassType.monoMicro.copy(fontSize = 7.sp),
+                    maxLines = 2,
+                )
+            }
+            if (isBillPayment) {
+                Spacer(Modifier.height(8.dp))
+                MonoText(
+                    text = "REVERSE THIS BILL PAYMENT FROM THE BILL DETAIL SO THE DUE DATE STAYS CORRECT.",
+                    color = palette.faint,
+                    style = PassType.monoMicro.copy(fontSize = 7.sp),
+                    maxLines = 2,
+                )
+            } else {
+                Spacer(Modifier.height(8.dp))
+                MonoText(
+                    text = "DELETING LEAVES AN UNDO IN THE SNACKBAR.",
+                    color = palette.faint,
+                    style = PassType.monoMicro.copy(fontSize = 7.sp),
+                )
+            }
+            if (revisions.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Hairline(color = palette.boardLine)
+                Spacer(Modifier.height(10.dp))
+                MonoText(
+                    text = "HISTORY",
+                    color = palette.faint,
+                    style = PassType.monoLabel.copy(letterSpacing = 1.2.sp),
+                )
+                Spacer(Modifier.height(4.dp))
+                revisions.forEach { revision ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = when (revision.action) {
+                                    EntryRevisionAction.EDIT -> "Edited"
+                                    EntryRevisionAction.DELETE -> "Deleted"
+                                    EntryRevisionAction.RESTORE -> "Restored"
+                                } + " \u00B7 ${Formats.fullDate(revision.changedAt)} " +
+                                    Formats.time(revision.changedAt),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.onGround,
+                            )
+                            if (!revision.reason.isNullOrBlank()) {
+                                MonoText(
+                                    text = "REASON \u00B7 ${revision.reason.uppercase(Locale.US)}",
+                                    color = palette.faint,
+                                    style = PassType.monoMicro.copy(fontSize = 7.sp),
+                                    maxLines = 2,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = buildString {
+                                append(revision.before?.let { Money.formatPeso(it.amountCents) } ?: "\u2014")
+                                append(" \u2192 ")
+                                append(revision.after?.let { Money.formatPeso(it.amountCents) } ?: "\u2014")
+                            },
+                            style = PassType.monoDataSmall.copy(fontSize = 8.sp),
+                            color = palette.muted,
+                        )
+                    }
+                    Hairline(color = palette.boardLine)
+                }
+            }
         } else {
             MoneyField(
                 label = if (isDebtPayment) "Principal" else "Amount",
@@ -1582,11 +2205,7 @@ fun EntryDetailSheet(
                         current.monthValue - 1,
                         current.dayOfMonth,
                     )
-                    picker.datePicker.maxDate = LocalDate.now()
-                        .plusDays(1)
-                        .atStartOfDay(zone)
-                        .toInstant()
-                        .toEpochMilli() - 1L
+                    picker.datePicker.maxDate = System.currentTimeMillis()
                     picker.show()
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -1616,6 +2235,10 @@ fun EntryDetailSheet(
                         error = "Choose a different destination account."
                         return@PrimaryAction
                     }
+                    if (needsReason && reason.isBlank()) {
+                        error = "Choose a reason for changing an older entry."
+                        return@PrimaryAction
+                    }
                     saving = true
                     error = null
                     scope.launch {
@@ -1638,6 +2261,7 @@ fun EntryDetailSheet(
                                 occurredAt = occurredAt,
                                 needsAttention = false,
                             ),
+                            reason = reason.takeIf { needsReason },
                         ).onSuccess { onDismiss() }
                             .onFailure { error = it.message ?: "Couldn't save the entry." }
                         saving = false
@@ -1664,6 +2288,7 @@ private fun typeLabel(type: TransactionType): String = when (type) {
     TransactionType.EXPENSE -> "EXPENSE"
     TransactionType.INCOME -> "INCOME"
     TransactionType.TRANSFER -> "TRANSFER"
+    TransactionType.ADJUSTMENT -> "ADJUSTMENT"
 }
 
 private fun signedAmount(entry: LedgerEntry): String {
@@ -1676,6 +2301,7 @@ private fun signedAmount(entry: LedgerEntry): String {
         TransactionType.EXPENSE -> "\u2212"
         TransactionType.INCOME -> "+"
         TransactionType.TRANSFER -> "\u21C4"
+        TransactionType.ADJUSTMENT -> if (entry.amountCents < 0L) "" else "+"
     }
     return "$prefix${Money.formatPeso(amount)}"
 }
@@ -1688,6 +2314,7 @@ fun SettingsSheet(
     onManageQuickActions: () -> Unit,
     onManageCategories: () -> Unit,
     onAddWidget: () -> Unit,
+    onLedgerChanges: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalPsychePalette.current
@@ -1926,6 +2553,18 @@ fun SettingsSheet(
             color = palette.muted,
         )
         Spacer(Modifier.height(10.dp))
+        SecondaryAction(
+            text = "Revision history",
+            onClick = onLedgerChanges,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Every edit, delete, and restore is kept with its reason.",
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.faint,
+        )
+        Spacer(Modifier.height(10.dp))
         Hairline(color = palette.boardLine)
         Spacer(Modifier.height(10.dp))
         Row {
@@ -1944,6 +2583,101 @@ fun SettingsSheet(
     }
 }
 
+@Composable
+fun LedgerChangesSheet(
+    viewModel: FinanceViewModel,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalPsychePalette.current
+    var revisions by remember { mutableStateOf<List<EntryRevision>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        viewModel.recentRevisions().onSuccess { revisions = it }
+        loading = false
+    }
+
+    SheetFrame(onDismiss = onDismiss) {
+        SheetHeader(
+            eyebrow = "The record",
+            title = "LEDGER CHANGES",
+            onClose = onDismiss,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Edits, deletes, and restores are kept even when the original row is gone. Older changes require a reason.",
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.muted,
+        )
+        Spacer(Modifier.height(14.dp))
+        if (loading) {
+            MonoText(
+                text = "READING THE REVISION LOG",
+                color = palette.faint,
+                style = PassType.monoLabel,
+            )
+        } else if (revisions.isEmpty()) {
+            MonoText(
+                text = "NO CHANGES RECORDED YET",
+                color = palette.faint,
+                style = PassType.monoLabel,
+            )
+        } else {
+            revisions.forEach { revision ->
+                Column(modifier = Modifier.padding(vertical = 9.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = when (revision.action) {
+                                EntryRevisionAction.EDIT -> "Edited"
+                                EntryRevisionAction.DELETE -> "Deleted"
+                                EntryRevisionAction.RESTORE -> "Restored"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.onGround,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = buildString {
+                                append(revision.before?.let { Money.formatPeso(it.amountCents) } ?: "\u2014")
+                                append(" \u2192 ")
+                                append(revision.after?.let { Money.formatPeso(it.amountCents) } ?: "\u2014")
+                            },
+                            style = PassType.monoDataSmall.copy(fontSize = 8.sp),
+                            color = palette.muted,
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    MonoText(
+                        text = "${Formats.fullDate(revision.changedAt)} \u00B7 " +
+                            "${Formats.time(revision.changedAt)} \u00B7 ENTRY ${revision.entryId}",
+                        color = palette.faint,
+                        style = PassType.monoMicro.copy(fontSize = 7.sp),
+                    )
+                    if (!revision.reason.isNullOrBlank()) {
+                        MonoText(
+                            text = "REASON \u00B7 ${revision.reason.uppercase(Locale.US)}",
+                            color = palette.accentText,
+                            style = PassType.monoMicro.copy(fontSize = 7.sp),
+                            maxLines = 2,
+                        )
+                    }
+                    val description = revision.after?.description
+                        ?: revision.before?.description
+                    if (!description.isNullOrBlank()) {
+                        MonoText(
+                            text = description,
+                            color = palette.muted,
+                            style = PassType.monoMicro.copy(fontSize = 7.sp),
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Hairline(color = palette.boardLine)
+            }
+        }
+    }
+}
+
 private fun billClockLabel(hour: Int, minute: Int): String {
     val displayHour = when {
         hour == 0 -> 12
@@ -1954,7 +2688,7 @@ private fun billClockLabel(hour: Int, minute: Int): String {
     return "$displayHour:${minute.toString().padStart(2, '0')} $period"
 }
 
-private const val BuildConfigLabel = "VERSION 1.5.0"
+private const val BuildConfigLabel = "VERSION 1.6.0"
 
 @Composable
 private fun SettingsSection(title: String) {
@@ -2178,12 +2912,23 @@ fun QuickTransactionEditorSheet(
     var saving by remember { mutableStateOf(false) }
 
     val type = TransactionType.valueOf(typeName)
+    val eligibleAccounts = if (type == TransactionType.INCOME) {
+        accounts.filter { it.type.isLiquid }
+    } else {
+        accounts
+    }
     val amountParsed = Money.parse(amount)
-    val account = accounts.firstOrNull { it.id == accountId }
+    val account = eligibleAccounts.firstOrNull { it.id == accountId }
     val valid = label.isNotBlank() &&
         label.length <= 24 &&
         amountParsed != null &&
         account != null
+
+    LaunchedEffect(type) {
+        if (eligibleAccounts.none { it.id == accountId }) {
+            accountId = eligibleAccounts.firstOrNull()?.id ?: -1L
+        }
+    }
 
     SheetFrame(onDismiss = onDismiss) {
         SheetHeader(
@@ -2278,9 +3023,13 @@ fun QuickTransactionEditorSheet(
             style = PassType.monoLabel.copy(letterSpacing = 1.1.sp),
         )
         Spacer(Modifier.height(6.dp))
-        if (accounts.isEmpty()) {
+        if (eligibleAccounts.isEmpty()) {
             Text(
-                text = "Add a cash or card account before making a one-tap action.",
+                text = if (type == TransactionType.INCOME) {
+                    "Add a cash or bank account before making an income action."
+                } else {
+                    "Add a cash or card account before making a one-tap action."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.danger,
             )
@@ -2291,7 +3040,7 @@ fun QuickTransactionEditorSheet(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                accounts.forEach { option ->
+                eligibleAccounts.forEach { option ->
                     ChoiceChip(
                         label = option.name,
                         selected = option.id == accountId,

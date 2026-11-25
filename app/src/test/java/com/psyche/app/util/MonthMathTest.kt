@@ -74,4 +74,35 @@ class MonthMathTest {
         assertThat(summary.spentCents).isEqualTo(0)
         assertThat(summary.changeCents).isEqualTo(0)
     }
+
+    @Test
+    fun `a balance adjustment changes net but is not spending or income`() {
+        val entry = LedgerEntry(
+            id = 1,
+            type = TransactionType.ADJUSTMENT,
+            amountCents = -30_000,
+            accountId = 1,
+            categoryId = null,
+            transferAccountId = null,
+            goalId = null,
+            description = "Cash count",
+            occurredAt = at,
+            createdAt = at,
+            needsAttention = false,
+        )
+
+        val summary = MonthMath.summarize(
+            month = month,
+            entries = listOf(entry),
+            today = today,
+            activeAccountIds = setOf(1),
+            activeGoalIds = emptySet(),
+            zone = zone,
+        )
+
+        assertThat(summary.spentCents).isEqualTo(0)
+        assertThat(summary.incomeCents).isEqualTo(0)
+        assertThat(summary.adjustmentsCents).isEqualTo(-30_000)
+        assertThat(summary.changeCents).isEqualTo(-30_000)
+    }
 }

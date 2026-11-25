@@ -92,8 +92,12 @@ class FinanceRepositoryRecurringTest {
         }
         coEvery { dao.upsertSetting(any()) } returns Unit
         coEvery { dao.deleteEntry(any()) } returns Unit
+        coEvery { dao.entriesForRecurringPayment(any()) } answers {
+            val billId = firstArg<Long>()
+            inserted.filter { it.recurringPaymentId == billId }
+        }
         coEvery { dao.insertLightingEntry(any()) } answers {
-            inserted += firstArg<LedgerEntryEntity>()
+            inserted += firstArg<LedgerEntryEntity>().copy(id = 42L)
             42L
         }
         return FinanceRepository(dao, now = { 1_000L })
@@ -135,6 +139,7 @@ class FinanceRepositoryRecurringTest {
         assertThat(entry.categoryId).isEqualTo(3)
         assertThat(entry.description).isEqualTo("Netflix \u00B7 Family plan")
         assertThat(entry.recurringPaymentId).isEqualTo(5)
+        assertThat(entry.recurringDueAt).isEqualTo(current.nextDueAt)
         assertThat(result.entryId).isEqualTo(42L)
 
         val updated = storedBill!!
@@ -169,6 +174,23 @@ class FinanceRepositoryRecurringTest {
         val restored = storedBill!!
         assertThat(restored.nextOccurrenceIndex).isEqualTo(2)
         assertThat(restored.nextDueAt).isEqualTo(result.previousNextDueAt)
+        assertThat(restored.lastPaidForDueAt).isNull()
+        assertThat(restored.lastPaidAt).isNull()
+    }
+
+    @Test
+    fun `reversing the latest bill payment restores the cycle`() = runTest {
+        val repository = repository(recurring = bill(nextIndex = 2))
+
+        repository.payRecurring(5)
+        repository.reverseLatestBillPayment(5)
+
+        coVerify { dao.deleteEntry(42L) }
+        val restored = storedBill!!
+        assertThat(restored.nextOccurrenceIndex).isEqualTo(2)
+        assertThat(restored.nextDueAt).isEqualTo(
+            RecurringMath.startOfDay(LocalDate.of(2026, 3, 15), zone),
+        )
         assertThat(restored.lastPaidForDueAt).isNull()
         assertThat(restored.lastPaidAt).isNull()
     }
@@ -234,7 +256,9 @@ class FinanceRepositoryRecurringTest {
 
     @Test
     fun `an account used by an active bill cannot be archived`() = runTest {
-        val repository = repository(accounts = listOf(cash.copy(isDefault = false)))
+        val repository = repository(
+            accounts = listOf(cash.copy(openingBalanceCents = 0, isDefault = false)),
+        )
         coEvery { dao.activeQuickTransactionsForAccount(1) } returns emptyList()
         coEvery { dao.activeRecurringPaymentsForAccount(1) } returns listOf(bill())
 

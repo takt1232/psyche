@@ -39,6 +39,9 @@ abstract class FinanceDao {
     @Query("SELECT * FROM accounts")
     abstract suspend fun allAccounts(): List<AccountEntity>
 
+    @Query("SELECT * FROM ledger_entries")
+    abstract suspend fun allEntries(): List<LedgerEntryEntity>
+
     @Query("SELECT * FROM categories")
     abstract suspend fun allCategories(): List<CategoryEntity>
 
@@ -62,6 +65,43 @@ abstract class FinanceDao {
 
     @Query("SELECT * FROM debt_terms WHERE accountId = :accountId")
     abstract suspend fun debtTermsFor(accountId: Long): DebtTermsEntity?
+
+    @Query("SELECT * FROM ledger_entries WHERE id = :id")
+    abstract suspend fun entryFor(id: Long): LedgerEntryEntity?
+
+    @Query(
+        "SELECT * FROM ledger_entries WHERE recurringPaymentId = :paymentId " +
+            "ORDER BY createdAt DESC, id DESC",
+    )
+    abstract suspend fun entriesForRecurringPayment(paymentId: Long): List<LedgerEntryEntity>
+
+    @Query("UPDATE accounts SET openingLocked = 1 WHERE id IN (:ids)")
+    abstract suspend fun markOpeningLocked(ids: List<Long>)
+
+    @Insert
+    abstract suspend fun insertRevision(revision: EntryRevisionEntity): Long
+
+    @Query(
+        "SELECT * FROM entry_revisions WHERE entryId = :entryId " +
+            "ORDER BY changedAt DESC, id DESC",
+    )
+    abstract fun observeRevisions(entryId: Long): Flow<List<EntryRevisionEntity>>
+
+    @Query(
+        "SELECT * FROM entry_revisions WHERE entryId = :entryId " +
+            "ORDER BY changedAt DESC, id DESC",
+    )
+    abstract suspend fun revisionsFor(entryId: Long): List<EntryRevisionEntity>
+
+    @Query(
+        "SELECT * FROM entry_revisions ORDER BY changedAt DESC, id DESC LIMIT :limit",
+    )
+    abstract fun observeRecentRevisions(limit: Int): Flow<List<EntryRevisionEntity>>
+
+    @Query(
+        "SELECT * FROM entry_revisions ORDER BY changedAt DESC, id DESC LIMIT :limit",
+    )
+    abstract suspend fun recentRevisions(limit: Int): List<EntryRevisionEntity>
 
     @Query("SELECT * FROM quick_transactions WHERE accountId = :accountId AND archived = 0")
     abstract suspend fun activeQuickTransactionsForAccount(accountId: Long): List<QuickTransactionEntity>

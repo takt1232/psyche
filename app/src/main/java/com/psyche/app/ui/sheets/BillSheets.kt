@@ -691,6 +691,31 @@ fun BillDetailSheet(
                 )
             }
         }
+        if (payment.lastPaidAt != null) {
+            Spacer(Modifier.height(8.dp))
+            SecondaryAction(
+                text = "Reverse last payment",
+                onClick = {
+                    working = true
+                    error = null
+                    scope.launch {
+                        viewModel.reverseBillPayment(payment)
+                            .onSuccess { onDismiss() }
+                            .onFailure { error = it.message ?: "Couldn't reverse the payment." }
+                        working = false
+                    }
+                },
+                enabled = !working,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(4.dp))
+            MonoText(
+                text = "REMOVES THE EXPENSE AND RESTORES THE DUE DATE. THE REVERSAL IS RECORDED.",
+                color = palette.faint,
+                style = PassType.monoMicro.copy(fontSize = 7.sp),
+                maxLines = 2,
+            )
+        }
         Spacer(Modifier.height(10.dp))
         QuietAction(
             text = "Edit bill",
@@ -759,7 +784,7 @@ fun BillDetailSheet(
         }
         Spacer(Modifier.height(6.dp))
         MonoText(
-            text = "DELETING A LINKED ACTIVITY ROW LATER DOES NOT REWIND THE DUE DATE. USE THE PAYMENT UNDO.",
+            text = "BILL PAYMENTS CANNOT BE DELETED FROM THE ACTIVITY BOARD. USE REVERSE LAST PAYMENT HERE.",
             color = palette.faint,
             style = PassType.monoMicro.copy(fontSize = 7.sp),
             maxLines = 2,

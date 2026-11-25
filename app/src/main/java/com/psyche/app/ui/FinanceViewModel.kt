@@ -257,9 +257,10 @@ class FinanceViewModel(
 
     suspend fun updateEntry(
         entry: LedgerEntry,
+        reason: String? = null,
         announce: Boolean = true,
     ): Result<Unit> = runCatching {
-        repository.updateEntry(entry)
+        repository.updateEntry(entry, reason)
         if (announce) _events.emit(UiEvent("Entry updated"))
     }
 
@@ -270,9 +271,9 @@ class FinanceViewModel(
         }
     }
 
-    fun deleteEntry(entry: LedgerEntry) {
+    fun deleteEntry(entry: LedgerEntry, reason: String? = null) {
         viewModelScope.launch {
-            runCatching { repository.deleteEntry(entry.id) }
+            runCatching { repository.deleteEntry(entry.id, reason) }
                 .onSuccess {
                     lastDeleted = entry
                     _events.emit(
@@ -284,9 +285,17 @@ class FinanceViewModel(
                     )
                 }
                 .onFailure {
-                    _events.emit(UiEvent("Couldn't delete. Try again."))
+                    _events.emit(UiEvent(it.message ?: "Couldn't delete. Try again."))
                 }
         }
+    }
+
+    suspend fun revisionsFor(entryId: Long) = runCatching {
+        repository.revisionsFor(entryId)
+    }
+
+    suspend fun recentRevisions(limit: Int = 50) = runCatching {
+        repository.recentRevisions(limit)
     }
 
     fun handleFollowUp(followUp: SnackbarFollowUp) {
@@ -354,6 +363,60 @@ class FinanceViewModel(
     suspend fun updateAccount(account: Account): Result<Unit> = runCatching {
         repository.updateAccount(account)
         _events.emit(UiEvent("Account updated"))
+    }
+
+    suspend fun reconcileAccount(
+        accountId: Long,
+        actualBalanceCents: Long,
+        reason: String,
+        note: String,
+    ): Result<Long> = runCatching {
+        val id = repository.reconcileAccount(
+            accountId = accountId,
+            actualBalanceCents = actualBalanceCents,
+            reason = reason,
+            note = note,
+        )
+        _events.emit(UiEvent("Balance reconciled"))
+        id
+    }
+
+    suspend fun writeOffAccount(
+        accountId: Long,
+        reason: String,
+        note: String,
+    ): Result<Unit> = runCatching {
+        repository.writeOffAccount(accountId, reason, note)
+        _events.emit(UiEvent("Balance written off"))
+    }
+
+    suspend fun releaseGoal(
+        goalId: Long,
+        accountId: Long,
+        amountCents: Long,
+        note: String,
+        closeGoal: Boolean = false,
+    ): Result<Long> = runCatching {
+        val id = repository.releaseGoalToAccount(
+            goalId = goalId,
+            toAccountId = accountId,
+            amountCents = amountCents,
+            description = note,
+            closeGoal = closeGoal,
+        )
+        _events.emit(
+            UiEvent(
+                message = if (closeGoal) "Goal money returned and goal closed" else "Goal money returned",
+                actionLabel = if (closeGoal) null else "UNDO",
+                followUp = if (closeGoal) null else SnackbarFollowUp.UndoCreate(id),
+            ),
+        )
+        id
+    }
+
+    suspend fun reverseBillPayment(payment: RecurringPayment): Result<Unit> = runCatching {
+        repository.reverseLatestBillPayment(payment.id)
+        _events.emit(UiEvent("Bill payment reversed"))
     }
 
     suspend fun archiveAccount(account: Account): Result<Unit> = runCatching {

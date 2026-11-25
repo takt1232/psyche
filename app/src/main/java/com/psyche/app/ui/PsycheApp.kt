@@ -61,10 +61,14 @@ import com.psyche.app.ui.sheets.DebtEditorSheet
 import com.psyche.app.ui.sheets.DebtPaymentSheet
 import com.psyche.app.ui.sheets.EntryDetailSheet
 import com.psyche.app.ui.sheets.GoalEditorSheet
+import com.psyche.app.ui.sheets.GoalReleaseSheet
+import com.psyche.app.ui.sheets.LedgerChangesSheet
 import com.psyche.app.ui.sheets.QuickTransactionEditorSheet
 import com.psyche.app.ui.sheets.QuickTransactionsSheet
+import com.psyche.app.ui.sheets.ReconcileSheet
 import com.psyche.app.ui.sheets.SettingsSheet
 import com.psyche.app.ui.sheets.TransferSheet
+import com.psyche.app.ui.sheets.WriteOffSheet
 import com.psyche.app.ui.theme.LocalPsychePalette
 import com.psyche.app.util.ActivityRow
 import com.psyche.app.util.GoalProgress
@@ -79,17 +83,21 @@ private sealed interface Overlay {
     data object Settings : Overlay
     data object Transfer : Overlay
     data object Categories : Overlay
+    data object LedgerChanges : Overlay
     data class AccountEditor(
         val accountId: Long?,
         val initialType: AccountType? = null,
     ) : Overlay
+    data class Reconcile(val accountId: Long) : Overlay
     data class GoalEditor(val goalId: Long?) : Overlay
+    data class GoalRelease(val goalId: Long) : Overlay
     data class Contribution(val goalId: Long) : Overlay
     data class DebtEditor(
         val accountId: Long?,
         val receivable: Boolean = false,
     ) : Overlay
     data class DebtDetail(val accountId: Long) : Overlay
+    data class WriteOff(val accountId: Long) : Overlay
     data class DebtPayment(
         val accountId: Long,
         val collect: Boolean = false,
@@ -394,7 +402,13 @@ fun PsycheApp(
             onManageQuickActions = { overlay = Overlay.QuickActions },
             onManageCategories = { overlay = Overlay.Categories },
             onAddWidget = ::addWidget,
+            onLedgerChanges = { overlay = Overlay.LedgerChanges },
             onDismiss = { overlay = null },
+        )
+
+        Overlay.LedgerChanges -> LedgerChangesSheet(
+            viewModel = viewModel,
+            onDismiss = { overlay = Overlay.Settings },
         )
 
         Overlay.QuickActions -> QuickTransactionsSheet(
@@ -446,9 +460,28 @@ fun PsycheApp(
             AccountEditorSheet(
                 viewModel = viewModel,
                 account = account,
+                balance = current.accountId?.let { id ->
+                    state.accountBalances.firstOrNull { it.account.id == id }
+                },
                 initialType = current.initialType,
+                onReconcile = { overlay = Overlay.Reconcile(it.id) },
                 onDismiss = { overlay = null },
             )
+        }
+
+        is Overlay.Reconcile -> {
+            val account = state.snapshot.accounts.firstOrNull { it.id == current.accountId }
+            val balance = state.accountBalances.firstOrNull { it.account.id == current.accountId }
+            if (account == null) {
+                overlay = null
+            } else {
+                ReconcileSheet(
+                    viewModel = viewModel,
+                    account = account,
+                    balance = balance,
+                    onDismiss = { overlay = null },
+                )
+            }
         }
 
         is Overlay.GoalEditor -> {
@@ -458,8 +491,27 @@ fun PsycheApp(
             GoalEditorSheet(
                 viewModel = viewModel,
                 goal = goal,
+                savedCents = current.goalId?.let { id ->
+                    state.goals.firstOrNull { it.goal.id == id }?.savedCents
+                } ?: 0L,
+                onRelease = { overlay = Overlay.GoalRelease(it.id) },
                 onDismiss = { overlay = null },
             )
+        }
+
+        is Overlay.GoalRelease -> {
+            val goal = state.goals.firstOrNull { it.goal.id == current.goalId }
+            if (goal == null) {
+                overlay = null
+            } else {
+                GoalReleaseSheet(
+                    viewModel = viewModel,
+                    goal = goal,
+                    accounts = state.snapshot.activeLiquidAccounts,
+                    lastAccountId = state.settings.lastAccountId,
+                    onDismiss = { overlay = null },
+                )
+            }
         }
 
         is Overlay.Contribution -> {
@@ -525,11 +577,25 @@ fun PsycheApp(
                             viewModel.archiveAccount(account).onSuccess { overlay = null }
                         }
                     },
+                    onWriteOff = { overlay = Overlay.WriteOff(account.id) },
                     onRestore = {
                         scope.launch {
                             viewModel.restoreAccount(account).onSuccess { overlay = null }
                         }
                     },
+                )
+            }
+        }
+
+        is Overlay.WriteOff -> {
+            val summary = state.activeDebts.firstOrNull { it.account.id == current.accountId }
+            if (summary == null) {
+                overlay = null
+            } else {
+                WriteOffSheet(
+                    viewModel = viewModel,
+                    summary = summary,
+                    onDismiss = { overlay = null },
                 )
             }
         }

@@ -152,7 +152,7 @@ class FinanceRepositoryQuickTransactionTest {
             archived = false,
         )
         val repository = repository(
-            accounts = listOf(cash.copy(isDefault = false)),
+            accounts = listOf(cash.copy(openingBalanceCents = 0, isDefault = false)),
             quick = listOf(quick),
         )
         coEvery { dao.activeQuickTransactionsForAccount(1) } returns listOf(quick)

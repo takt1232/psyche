@@ -16,9 +16,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         QuickTransactionEntity::class,
         RecurringPaymentEntity::class,
         DebtTermsEntity::class,
+        EntryRevisionEntity::class,
         SettingEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class FinanceDatabase : RoomDatabase() {
@@ -179,6 +180,70 @@ abstract class FinanceDatabase : RoomDatabase() {
             }
         }
 
+        private val migration7To8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE accounts ADD COLUMN openingLocked INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    """
+                    UPDATE accounts
+                    SET openingLocked = 1
+                    WHERE EXISTS (
+                        SELECT 1 FROM ledger_entries
+                        WHERE ledger_entries.accountId = accounts.id
+                           OR ledger_entries.transferAccountId = accounts.id
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("ALTER TABLE ledger_entries ADD COLUMN fromGoalId INTEGER")
+                db.execSQL("ALTER TABLE ledger_entries ADD COLUMN recurringDueAt INTEGER")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_ledger_entries_fromGoalId` " +
+                        "ON `ledger_entries` (`fromGoalId`)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `entry_revisions` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `entryId` INTEGER NOT NULL,
+                        `action` TEXT NOT NULL,
+                        `reason` TEXT,
+                        `changedAt` INTEGER NOT NULL,
+                        `beforeType` TEXT,
+                        `beforeAmountCents` INTEGER,
+                        `beforeInterestCents` INTEGER,
+                        `beforeAccountId` INTEGER,
+                        `beforeTransferAccountId` INTEGER,
+                        `beforeGoalId` INTEGER,
+                        `beforeFromGoalId` INTEGER,
+                        `beforeCategoryId` INTEGER,
+                        `beforeDescription` TEXT,
+                        `beforeOccurredAt` INTEGER,
+                        `afterType` TEXT,
+                        `afterAmountCents` INTEGER,
+                        `afterInterestCents` INTEGER,
+                        `afterAccountId` INTEGER,
+                        `afterTransferAccountId` INTEGER,
+                        `afterGoalId` INTEGER,
+                        `afterFromGoalId` INTEGER,
+                        `afterCategoryId` INTEGER,
+                        `afterDescription` TEXT,
+                        `afterOccurredAt` INTEGER
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_entry_revisions_entryId` " +
+                        "ON `entry_revisions` (`entryId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_entry_revisions_changedAt` " +
+                        "ON `entry_revisions` (`changedAt`)",
+                )
+            }
+        }
+
         fun build(context: Context): FinanceDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
@@ -192,6 +257,7 @@ abstract class FinanceDatabase : RoomDatabase() {
                     migration4To5,
                     migration5To6,
                     migration6To7,
+                    migration7To8,
                 )
                 .addCallback(feedDefaultAccount)
                 .build()
