@@ -3,6 +3,9 @@ package com.psyche.app.data
 import com.psyche.app.util.AccountBalance
 import com.psyche.app.util.LedgerMath
 import com.psyche.app.util.Money
+import com.psyche.app.util.RecurringMath
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -41,15 +44,21 @@ class FinanceRepository(
                 settings = settings.associate { it.key to it.value },
             )
         },
-        dao.observeGoals(),
-        dao.observeQuickTransactions(),
-    ) { ledger, goals, quickTransactions ->
+        combine(
+            dao.observeGoals(),
+            dao.observeQuickTransactions(),
+            dao.observeRecurringPayments(),
+        ) { goals, quickTransactions, recurringPayments ->
+            Triple(goals, quickTransactions, recurringPayments)
+        },
+    ) { ledger, extras ->
         FinanceSnapshot(
             accounts = ledger.accounts.map { it.toDomain() },
             categories = ledger.categories.map { it.toDomain() },
             entries = ledger.entries.map { it.toDomain() },
-            goals = goals.map { it.toDomain() },
-            quickTransactions = quickTransactions.map { it.toDomain() },
+            goals = extras.first.map { it.toDomain() },
+            quickTransactions = extras.second.map { it.toDomain() },
+            recurringPayments = extras.third.map { it.toDomain() },
             debtTerms = ledger.debtTerms.map { it.toDomain() },
             settings = FinanceSettings.from(ledger.settings),
         )
@@ -63,6 +72,25 @@ class FinanceRepository(
         occurredAt: Long = now(),
         lightRow: Boolean = true,
     ): Long = writeMutex.withLock {
+        addExpenseLocked(
+            amountCents = amountCents,
+            accountId = accountId,
+            categoryId = categoryId,
+            description = description,
+            occurredAt = occurredAt,
+            lightRow = lightRow,
+        )
+    }
+
+    private suspend fun addExpenseLocked(
+        amountCents: Long,
+        accountId: Long,
+        categoryId: Long?,
+        description: String,
+        occurredAt: Long,
+        lightRow: Boolean,
+        recurringPaymentId: Long? = null,
+    ): Long {
         val source = accountBalanceFor(accountId)
         require(!source.account.type.isReceivable) {
             "Money owed to you cannot fund an expense."
@@ -73,7 +101,7 @@ class FinanceRepository(
         require(amountCents <= source.availableToSpendCents) {
             availableMessage(source, source.availableToSpendCents)
         }
-        addEntry(
+        return addEntry(
             type = TransactionType.EXPENSE,
             amountCents = amountCents,
             accountId = accountId,
@@ -83,6 +111,7 @@ class FinanceRepository(
             description = description,
             occurredAt = occurredAt,
             lightRow = lightRow,
+            recurringPaymentId = recurringPaymentId,
         )
     }
 
@@ -542,6 +571,7 @@ class FinanceRepository(
         occurredAt: Long,
         lightRow: Boolean,
         interestCents: Long = 0,
+        recurringPaymentId: Long? = null,
     ): Long {
         require(amountCents in 1..Money.MAX_AMOUNT_CENTS) {
             "Enter an amount between \u20B10.01 and \u20B1999,999.99."
@@ -563,6 +593,7 @@ class FinanceRepository(
             createdAt = now(),
             needsAttention = lightRow,
             interestCents = interestCents,
+            recurringPaymentId = recurringPaymentId,
         )
         val id = if (lightRow) dao.insertLightingEntry(entry) else dao.insertEntry(entry)
         setSetting(SettingsKeys.LAST_ACCOUNT_ID, accountId.toString())
@@ -844,6 +875,9 @@ class FinanceRepository(
             require(dao.activeQuickTransactionsForAccount(id).isEmpty()) {
                 "This account is used by a one-tap action. Archive or edit that action first."
             }
+            require(dao.activeRecurringPaymentsForAccount(id).isEmpty()) {
+                "This account is used by a recurring bill. Archive or edit that bill first."
+            }
         }
         dao.upsertAccount(current.copy(archived = archived))
     }
@@ -977,6 +1011,249 @@ class FinanceRepository(
         )
     }
 
+    suspend fun addRecurringPayment(
+        name: String,
+        amountCents: Long,
+        accountId: Long,
+        categoryId: Long?,
+        note: String,
+        intervalCount: Int,
+        intervalUnit: RecurringIntervalUnit,
+        firstDueAt: Long,
+    ): Long {
+        validateRecurring(
+            name = name,
+            amountCents = amountCents,
+            accountId = accountId,
+            categoryId = categoryId,
+            note = note,
+            intervalCount = intervalCount,
+            intervalUnit = intervalUnit,
+            firstDueAt = firstDueAt,
+        )
+        val first = normalizeBillDate(firstDueAt)
+        val all = dao.allRecurringPayments()
+        return dao.upsertRecurringPayment(
+            RecurringPaymentEntity(
+                name = name.trim(),
+                amountCents = amountCents,
+                accountId = accountId,
+                categoryId = categoryId,
+                note = note.trim().take(80),
+                intervalCount = intervalCount,
+                intervalUnit = intervalUnit.storage,
+                firstDueAt = first,
+                nextDueAt = first,
+                nextOccurrenceIndex = 0,
+                lastPaidForDueAt = null,
+                lastPaidAt = null,
+                sortOrder = (all.maxOfOrNull { it.sortOrder } ?: -1) + 1,
+                archived = false,
+            ),
+        )
+    }
+
+    suspend fun updateRecurringPayment(payment: RecurringPayment) {
+        require(payment.id > 0) { "Choose a recurring bill." }
+        validateRecurring(
+            name = payment.name,
+            amountCents = payment.amountCents,
+            accountId = payment.accountId,
+            categoryId = payment.categoryId,
+            note = payment.note,
+            intervalCount = payment.intervalCount,
+            intervalUnit = payment.intervalUnit,
+            firstDueAt = payment.firstDueAt,
+        )
+        val current = dao.recurringPaymentFor(payment.id)?.toDomain()
+            ?: error("This recurring bill no longer exists.")
+        val first = normalizeBillDate(payment.firstDueAt)
+        val scheduleChanged = current.firstDueAt != first ||
+            current.intervalCount != payment.intervalCount ||
+            current.intervalUnit != payment.intervalUnit
+        val updated = if (scheduleChanged) {
+            val anchor = RecurringMath.localDate(first)
+            val index = RecurringMath.indexOnOrAfter(
+                anchor = anchor,
+                unit = payment.intervalUnit,
+                count = payment.intervalCount,
+                date = RecurringMath.localDate(now()),
+            )
+            payment.copy(
+                name = payment.name.trim(),
+                note = payment.note.trim().take(80),
+                firstDueAt = first,
+                nextDueAt = RecurringMath.occurrenceAt(
+                    payment.copy(firstDueAt = first),
+                    index,
+                ),
+                nextOccurrenceIndex = index,
+                lastPaidForDueAt = null,
+            )
+        } else {
+            payment.copy(
+                name = payment.name.trim(),
+                note = payment.note.trim().take(80),
+                firstDueAt = current.firstDueAt,
+                nextDueAt = current.nextDueAt,
+                nextOccurrenceIndex = current.nextOccurrenceIndex,
+                lastPaidForDueAt = current.lastPaidForDueAt,
+                lastPaidAt = current.lastPaidAt,
+                sortOrder = current.sortOrder,
+            )
+        }
+        dao.upsertRecurringPayment(updated.toEntity())
+    }
+
+    suspend fun setRecurringArchived(id: Long, archived: Boolean) {
+        val current = dao.recurringPaymentFor(id)?.toDomain() ?: return
+        dao.upsertRecurringPayment(current.copy(archived = archived).toEntity())
+    }
+
+    /** Logs the bill's expense and advances exactly one occurrence. */
+    suspend fun payRecurring(
+        paymentId: Long,
+        amountCents: Long? = null,
+        occurredAt: Long = now(),
+        lightRow: Boolean = true,
+    ): RecurringPaymentResult = writeMutex.withLock {
+        val current = dao.recurringPaymentFor(paymentId)?.toDomain()
+            ?: error("This recurring bill no longer exists.")
+        require(!current.archived) { "Restore this bill before paying it." }
+        require(current.lastPaidForDueAt != current.nextDueAt) {
+            "This occurrence is already paid."
+        }
+        val account = requireNotNull(
+            dao.allAccounts().firstOrNull { it.id == current.accountId && !it.archived },
+        ) {
+            "The source account is archived. Edit this bill and choose another account."
+        }
+        val type = AccountType.fromStorage(account.type)
+        require(type.isLiquid || type == AccountType.CREDIT) {
+            "Choose an active cash, bank, or card account."
+        }
+        val paid = amountCents ?: current.amountCents
+        require(paid in 1..Money.MAX_AMOUNT_CENTS) {
+            "Enter an amount between \u20B10.01 and \u20B1999,999.99."
+        }
+        val entryId = addExpenseLocked(
+            amountCents = paid,
+            accountId = current.accountId,
+            categoryId = current.categoryId,
+            description = if (current.note.isBlank()) {
+                current.name
+            } else {
+                "${current.name} \u00B7 ${current.note}"
+            },
+            occurredAt = occurredAt,
+            lightRow = lightRow,
+            recurringPaymentId = current.id,
+        )
+        val nextIndex = current.nextOccurrenceIndex + 1
+        dao.upsertRecurringPayment(
+            current.copy(
+                nextDueAt = RecurringMath.occurrenceAt(current, nextIndex),
+                nextOccurrenceIndex = nextIndex,
+                lastPaidForDueAt = current.nextDueAt,
+                lastPaidAt = occurredAt,
+            ).toEntity(),
+        )
+        RecurringPaymentResult(
+            entryId = entryId,
+            schedule = current,
+            previousNextOccurrenceIndex = current.nextOccurrenceIndex,
+            previousNextDueAt = current.nextDueAt,
+            previousLastPaidForDueAt = current.lastPaidForDueAt,
+            previousLastPaidAt = current.lastPaidAt,
+        )
+    }
+
+    suspend fun undoRecurringPayment(result: RecurringPaymentResult) = writeMutex.withLock {
+        dao.deleteEntry(result.entryId)
+        val current = dao.recurringPaymentFor(result.schedule.id)?.toDomain() ?: return@withLock
+        dao.upsertRecurringPayment(
+            current.copy(
+                nextOccurrenceIndex = result.previousNextOccurrenceIndex,
+                nextDueAt = result.previousNextDueAt,
+                lastPaidForDueAt = result.previousLastPaidForDueAt,
+                lastPaidAt = result.previousLastPaidAt,
+            ).toEntity(),
+        )
+    }
+
+    suspend fun skipRecurring(paymentId: Long): RecurringPayment = writeMutex.withLock {
+        val current = dao.recurringPaymentFor(paymentId)?.toDomain()
+            ?: error("This recurring bill no longer exists.")
+        require(!current.archived) { "Restore this bill before skipping it." }
+        val nextIndex = current.nextOccurrenceIndex + 1
+        val updated = current.copy(
+            nextDueAt = RecurringMath.occurrenceAt(current, nextIndex),
+            nextOccurrenceIndex = nextIndex,
+        )
+        dao.upsertRecurringPayment(updated.toEntity())
+        updated
+    }
+
+    /** Advances past every occurrence before today without logging money. */
+    suspend fun skipMissedRecurring(paymentId: Long): RecurringPayment = writeMutex.withLock {
+        val current = dao.recurringPaymentFor(paymentId)?.toDomain()
+            ?: error("This recurring bill no longer exists.")
+        require(!current.archived) { "Restore this bill before skipping it." }
+        val nextIndex = RecurringMath.nextFutureIndex(current)
+        val updated = current.copy(
+            nextDueAt = RecurringMath.occurrenceAt(current, nextIndex),
+            nextOccurrenceIndex = nextIndex,
+        )
+        dao.upsertRecurringPayment(updated.toEntity())
+        updated
+    }
+
+    private suspend fun validateRecurring(
+        name: String,
+        amountCents: Long,
+        accountId: Long,
+        categoryId: Long?,
+        note: String,
+        intervalCount: Int,
+        intervalUnit: RecurringIntervalUnit,
+        firstDueAt: Long,
+    ) {
+        val clean = name.trim()
+        require(clean.isNotEmpty()) { "Name the recurring bill." }
+        require(clean.length <= 40) { "Keep the bill name under 40 characters." }
+        require(amountCents in 1..Money.MAX_AMOUNT_CENTS) {
+            "Enter an amount between \u20B10.01 and \u20B1999,999.99."
+        }
+        require(intervalCount in RecurringMath.intervalLimits(intervalUnit)) {
+            "Choose a valid repeat interval."
+        }
+        require(firstDueAt > 0) { "Choose the next due date." }
+        require(note.trim().length <= 80) { "Keep the note under 80 characters." }
+        require(dao.allAccounts().any { account ->
+            account.id == accountId &&
+                !account.archived &&
+                (
+                    AccountType.fromStorage(account.type).isLiquid ||
+                        AccountType.fromStorage(account.type) == AccountType.CREDIT
+                    )
+        }) {
+            "Choose an active cash, bank, or card account."
+        }
+        if (categoryId != null) {
+            require(dao.allCategories().any { it.id == categoryId }) {
+                "Choose a category from the list."
+            }
+        }
+    }
+
+    private fun normalizeBillDate(epochMillis: Long): Long {
+        val zone = ZoneId.systemDefault()
+        return RecurringMath.startOfDay(
+            Instant.ofEpochMilli(epochMillis).atZone(zone).toLocalDate(),
+            zone,
+        )
+    }
+
     private suspend fun validateQuickTransaction(
         type: TransactionType,
         amountCents: Long,
@@ -1015,6 +1292,19 @@ class FinanceRepository(
 
     suspend fun setThemeMode(mode: ThemeMode) {
         setSetting(SettingsKeys.THEME_MODE, mode.storage)
+    }
+
+    suspend fun setBillRemindersEnabled(enabled: Boolean) {
+        setSetting(SettingsKeys.BILL_REMINDERS_ENABLED, enabled.toString())
+    }
+
+    suspend fun setBillReminderDays(days: Int) {
+        setSetting(SettingsKeys.BILL_REMINDER_DAYS, days.coerceIn(0, 30).toString())
+    }
+
+    suspend fun setBillReminderTime(hour: Int, minute: Int) {
+        setSetting(SettingsKeys.BILL_REMINDER_HOUR, hour.coerceIn(0, 23).toString())
+        setSetting(SettingsKeys.BILL_REMINDER_MINUTE, minute.coerceIn(0, 59).toString())
     }
 
 }

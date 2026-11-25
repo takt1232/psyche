@@ -1,6 +1,12 @@
 package com.psyche.app.ui.sheets
 
+import android.Manifest
 import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -53,6 +59,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.psyche.app.R
 import com.psyche.app.data.Account
 import com.psyche.app.data.AccountType
@@ -1684,7 +1691,23 @@ fun SettingsSheet(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalPsychePalette.current
+    val context = LocalContext.current
     val settings = state.settings
+    var notificationsAllowed by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notificationsAllowed = granted
+        if (granted) viewModel.setBillRemindersEnabled(true)
+    }
     SheetFrame(onDismiss = onDismiss) {
         SheetHeader(
             eyebrow = "Psyche \u00B7 local only",
@@ -1768,6 +1791,107 @@ fun SettingsSheet(
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(22.dp))
+        SettingsSection("BILLS & REMINDERS")
+        Text(
+            text = "Recurring bills stay in the app. A daily local notification can remind you before a bill is due; it never posts a payment.",
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.muted,
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ChoiceChip(
+                label = "On",
+                selected = settings.billRemindersEnabled,
+                onClick = {
+                    viewModel.setBillRemindersEnabled(true)
+                    if (!notificationsAllowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                },
+            )
+            ChoiceChip(
+                label = "Off",
+                selected = !settings.billRemindersEnabled,
+                onClick = { viewModel.setBillRemindersEnabled(false) },
+            )
+        }
+        if (settings.billRemindersEnabled) {
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MonoText(
+                    text = "REMIND BEFORE",
+                    color = palette.faint,
+                    style = PassType.monoLabel.copy(fontSize = 8.sp),
+                )
+                Spacer(Modifier.weight(1f))
+                MonoText(
+                    text = if (settings.billReminderDays == 0) {
+                        "ON THE DUE DATE"
+                    } else {
+                        "${settings.billReminderDays} DAYS BEFORE"
+                    },
+                    color = palette.faint,
+                    style = PassType.monoMicro.copy(fontSize = 7.sp),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(0, 1, 3, 7).forEach { days ->
+                    ChoiceChip(
+                        label = if (days == 0) "Due day" else "$days d",
+                        selected = settings.billReminderDays == days,
+                        onClick = { viewModel.setBillReminderDays(days) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            SecondaryAction(
+                text = "Reminder time \u00B7 ${billClockLabel(
+                    settings.billReminderHour,
+                    settings.billReminderMinute,
+                )}",
+                onClick = {
+                    TimePickerDialog(
+                        context,
+                        { _, hour, minute ->
+                            viewModel.setBillReminderTime(hour, minute)
+                        },
+                        settings.billReminderHour,
+                        settings.billReminderMinute,
+                        false,
+                    ).show()
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (!notificationsAllowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Spacer(Modifier.height(8.dp))
+                SecondaryAction(
+                    text = "Allow notifications",
+                    onClick = {
+                        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(4.dp))
+                MonoText(
+                    text = "ANDROID NEEDS PERMISSION BEFORE THE DAILY REMINDER CAN APPEAR.",
+                    color = palette.accentText,
+                    style = PassType.monoMicro.copy(fontSize = 7.sp),
+                    maxLines = 2,
+                )
+            }
+        }
+        Spacer(Modifier.height(22.dp))
         SettingsSection("BALANCE")
         Surface(
             shape = RoundedCornerShape(10.dp),
@@ -1820,7 +1944,17 @@ fun SettingsSheet(
     }
 }
 
-private const val BuildConfigLabel = "VERSION 1.1.0"
+private fun billClockLabel(hour: Int, minute: Int): String {
+    val displayHour = when {
+        hour == 0 -> 12
+        hour > 12 -> hour - 12
+        else -> hour
+    }
+    val period = if (hour < 12) "AM" else "PM"
+    return "$displayHour:${minute.toString().padStart(2, '0')} $period"
+}
+
+private const val BuildConfigLabel = "VERSION 1.5.0"
 
 @Composable
 private fun SettingsSection(title: String) {

@@ -13,6 +13,8 @@ import com.psyche.app.data.FinanceRepository
 import com.psyche.app.data.LedgerEntry
 import com.psyche.app.data.QuickLogResult
 import com.psyche.app.data.QuickTransaction
+import com.psyche.app.data.RecurringPayment
+import com.psyche.app.data.RecurringPaymentResult
 import com.psyche.app.data.SavingsGoal
 import com.psyche.app.data.SettingsKeys
 import com.psyche.app.data.ThemeMode
@@ -294,6 +296,12 @@ class FinanceViewModel(
                 _events.emit(UiEvent("Entry removed"))
             }
 
+            is SnackbarFollowUp.UndoRecurringPayment -> viewModelScope.launch {
+                runCatching { repository.undoRecurringPayment(followUp.result) }
+                    .onSuccess { _events.emit(UiEvent("Bill payment removed")) }
+                    .onFailure { _events.emit(UiEvent("Couldn't undo the bill payment.")) }
+            }
+
             SnackbarFollowUp.UndoDelete -> viewModelScope.launch {
                 val deleted = lastDeleted
                 if (deleted == null) {
@@ -444,8 +452,78 @@ class FinanceViewModel(
         }
     }
 
+    suspend fun createRecurringPayment(draft: RecurringDraft): Result<Long> = runCatching {
+        val id = repository.addRecurringPayment(
+            name = draft.name,
+            amountCents = draft.amountCents,
+            accountId = draft.accountId,
+            categoryId = draft.categoryId,
+            note = draft.note,
+            intervalCount = draft.intervalCount,
+            intervalUnit = draft.intervalUnit,
+            firstDueAt = draft.firstDueAt,
+        )
+        _events.emit(UiEvent("Recurring bill added"))
+        id
+    }
+
+    suspend fun updateRecurringPayment(payment: RecurringPayment): Result<Unit> = runCatching {
+        repository.updateRecurringPayment(payment)
+        _events.emit(UiEvent("Recurring bill updated"))
+    }
+
+    suspend fun archiveRecurringPayment(payment: RecurringPayment): Result<Unit> = runCatching {
+        repository.setRecurringArchived(payment.id, true)
+        _events.emit(UiEvent("Recurring bill archived"))
+    }
+
+    suspend fun restoreRecurringPayment(payment: RecurringPayment): Result<Unit> = runCatching {
+        repository.setRecurringArchived(payment.id, false)
+        _events.emit(UiEvent("Recurring bill restored"))
+    }
+
+    suspend fun payRecurringPayment(
+        payment: RecurringPayment,
+        amountCents: Long? = null,
+    ): Result<RecurringPaymentResult> = runCatching {
+        val result = repository.payRecurring(
+            paymentId = payment.id,
+            amountCents = amountCents,
+        )
+        _events.emit(
+            UiEvent(
+                message = "${payment.name} paid",
+                actionLabel = "UNDO",
+                followUp = SnackbarFollowUp.UndoRecurringPayment(result),
+            ),
+        )
+        result
+    }
+
+    suspend fun skipRecurringPayment(payment: RecurringPayment): Result<Unit> = runCatching {
+        repository.skipRecurring(payment.id)
+        _events.emit(UiEvent("Skipped one ${payment.intervalUnit.singular}"))
+    }
+
+    suspend fun skipMissedRecurringPayment(payment: RecurringPayment): Result<Unit> = runCatching {
+        repository.skipMissedRecurring(payment.id)
+        _events.emit(UiEvent("Skipped missed cycles"))
+    }
+
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { repository.setThemeMode(mode) }
+    }
+
+    fun setBillRemindersEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.setBillRemindersEnabled(enabled) }
+    }
+
+    fun setBillReminderDays(days: Int) {
+        viewModelScope.launch { repository.setBillReminderDays(days) }
+    }
+
+    fun setBillReminderTime(hour: Int, minute: Int) {
+        viewModelScope.launch { repository.setBillReminderTime(hour, minute) }
     }
 
     fun notify(message: String) {

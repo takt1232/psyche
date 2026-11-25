@@ -8,6 +8,8 @@ import com.psyche.app.data.FinanceSnapshot
 import com.psyche.app.data.InterestMethod
 import com.psyche.app.data.LedgerEntry
 import com.psyche.app.data.QuickTransaction
+import com.psyche.app.data.RecurringIntervalUnit
+import com.psyche.app.data.RecurringPaymentResult
 import com.psyche.app.data.AccountType
 import com.psyche.app.util.AccountBalance
 import com.psyche.app.util.ActivityRow
@@ -19,6 +21,8 @@ import com.psyche.app.util.MonthMath
 import com.psyche.app.util.MonthSummary
 import com.psyche.app.util.PositionMath
 import com.psyche.app.util.PositionSummary
+import com.psyche.app.util.RecurringMath
+import com.psyche.app.util.RecurringSummary
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -42,6 +46,11 @@ data class FinanceUiState(
     val goals: List<GoalProgress> = emptyList(),
     val debts: List<DebtSummary> = emptyList(),
     val receivables: List<DebtSummary> = emptyList(),
+    val bills: List<RecurringSummary> = emptyList(),
+    val dueSoonBills: List<RecurringSummary> = emptyList(),
+    val billsDue7Cents: Long = 0,
+    val billsDue30Cents: Long = 0,
+    val monthlyBillsCents: Long = 0,
 ) {
     val settings: FinanceSettings get() = snapshot.settings
     val isFirstRun: Boolean
@@ -53,6 +62,8 @@ data class FinanceUiState(
     val activeDebts: List<DebtSummary> get() = debts + receivables
     val debtAccountCount: Int get() = debts.size
     val receivableAccountCount: Int get() = receivables.size
+    val activeBills: List<RecurringSummary> get() = bills.filterNot { it.payment.archived }
+    val billCount: Int get() = activeBills.size
 }
 
 object FinanceStateBuilder {
@@ -77,6 +88,9 @@ object FinanceStateBuilder {
                 today = today,
             )
         }
+        val bills = RecurringMath.summarizeAll(snapshot.recurringPayments, today)
+        val activeBills = bills.filterNot { it.payment.archived }
+        val dueSoonBills = RecurringMath.dueSoon(activeBills)
         return FinanceUiState(
             isLoading = false,
             snapshot = snapshot,
@@ -114,6 +128,13 @@ object FinanceStateBuilder {
             receivables = debtSummaries
                 .filter { it.isReceivable }
                 .sortedBy { it.account.name.lowercase() },
+            bills = bills,
+            dueSoonBills = dueSoonBills,
+            billsDue7Cents = dueSoonBills.sumOf { it.payment.amountCents },
+            billsDue30Cents = activeBills
+                .filter { it.daysUntil <= 30 }
+                .sumOf { it.payment.amountCents },
+            monthlyBillsCents = activeBills.sumOf { it.monthlyEquivalentCents },
         )
     }
 
@@ -157,6 +178,17 @@ data class CaptureDraft(
 
 enum class CaptureType { EXPENSE, INCOME }
 
+data class RecurringDraft(
+    val name: String,
+    val amountCents: Long,
+    val accountId: Long,
+    val categoryId: Long?,
+    val note: String,
+    val intervalCount: Int,
+    val intervalUnit: RecurringIntervalUnit,
+    val firstDueAt: Long,
+)
+
 data class DebtDraft(
     val name: String,
     val type: AccountType,
@@ -179,6 +211,7 @@ data class DebtDraft(
 
 sealed interface SnackbarFollowUp {
     data class UndoCreate(val entryId: Long) : SnackbarFollowUp
+    data class UndoRecurringPayment(val result: RecurringPaymentResult) : SnackbarFollowUp
     data object UndoDelete : SnackbarFollowUp
     data class OpenEntry(val entry: LedgerEntry) : SnackbarFollowUp
 }

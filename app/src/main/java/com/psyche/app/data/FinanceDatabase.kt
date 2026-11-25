@@ -14,10 +14,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LedgerEntryEntity::class,
         GoalEntity::class,
         QuickTransactionEntity::class,
+        RecurringPaymentEntity::class,
         DebtTermsEntity::class,
         SettingEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class FinanceDatabase : RoomDatabase() {
@@ -137,13 +138,61 @@ abstract class FinanceDatabase : RoomDatabase() {
             }
         }
 
+        private val migration6To7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `recurring_payments` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `amountCents` INTEGER NOT NULL,
+                        `accountId` INTEGER NOT NULL,
+                        `categoryId` INTEGER,
+                        `note` TEXT NOT NULL,
+                        `intervalCount` INTEGER NOT NULL,
+                        `intervalUnit` TEXT NOT NULL,
+                        `firstDueAt` INTEGER NOT NULL,
+                        `nextDueAt` INTEGER NOT NULL,
+                        `nextOccurrenceIndex` INTEGER NOT NULL,
+                        `lastPaidForDueAt` INTEGER,
+                        `lastPaidAt` INTEGER,
+                        `sortOrder` INTEGER NOT NULL,
+                        `archived` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_recurring_payments_accountId` " +
+                        "ON `recurring_payments` (`accountId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_recurring_payments_categoryId` " +
+                        "ON `recurring_payments` (`categoryId`)",
+                )
+                db.execSQL(
+                    "ALTER TABLE ledger_entries ADD COLUMN recurringPaymentId INTEGER",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_ledger_entries_recurringPaymentId` " +
+                        "ON `ledger_entries` (`recurringPaymentId`)",
+                )
+            }
+        }
+
         fun build(context: Context): FinanceDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 FinanceDatabase::class.java,
                 "psyche-finance.db",
             )
-                .addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6)
+                .addMigrations(
+                    migration1To2,
+                    migration2To3,
+                    migration3To4,
+                    migration4To5,
+                    migration5To6,
+                    migration6To7,
+                )
                 .addCallback(feedDefaultAccount)
                 .build()
     }

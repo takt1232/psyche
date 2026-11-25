@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.psyche.app.data.Account
 import com.psyche.app.data.QuickTransaction
+import com.psyche.app.data.RecurringPayment
 import com.psyche.app.data.TransactionType
 import com.psyche.app.ui.FinanceUiState
 import com.psyche.app.ui.components.AppTopBar
@@ -47,9 +48,11 @@ import com.psyche.app.ui.theme.LocalPsychePalette
 import com.psyche.app.ui.theme.PassType
 import com.psyche.app.util.AccountBalance
 import com.psyche.app.util.ActivityRow
+import com.psyche.app.util.BillStatus
 import com.psyche.app.util.Formats
 import com.psyche.app.util.GoalProgress
 import com.psyche.app.util.Money
+import com.psyche.app.util.RecurringSummary
 
 @Composable
 fun HomeScreen(
@@ -64,6 +67,9 @@ fun HomeScreen(
     onEditAccount: (Account) -> Unit,
     onAccounts: () -> Unit,
     onActivity: () -> Unit,
+    onBills: () -> Unit,
+    onOpenBill: (RecurringPayment) -> Unit,
+    onPayBill: (RecurringSummary) -> Unit,
     onCopySummary: () -> Unit,
 ) {
     val palette = LocalPsychePalette.current
@@ -100,6 +106,18 @@ fun HomeScreen(
                         onEditAccount = onEditAccount,
                         onAddAccount = onAddAccount,
                         onAddCard = onAddCard,
+                    )
+                }
+            }
+            if (state.dueSoonBills.isNotEmpty()) {
+                item {
+                    Spacer(Modifier.height(24.dp))
+                    BillsDueSection(
+                        bills = state.dueSoonBills,
+                        accounts = state.snapshot.accounts,
+                        onBills = onBills,
+                        onOpenBill = onOpenBill,
+                        onPayBill = onPayBill,
                     )
                 }
             }
@@ -445,6 +463,103 @@ private fun HomeGoalRow(
         )
         Spacer(Modifier.height(2.dp))
         Hairline(color = palette.boardLine)
+    }
+}
+
+@Composable
+private fun BillsDueSection(
+    bills: List<RecurringSummary>,
+    accounts: List<Account>,
+    onBills: () -> Unit,
+    onOpenBill: (RecurringPayment) -> Unit,
+    onPayBill: (RecurringSummary) -> Unit,
+) {
+    val palette = LocalPsychePalette.current
+    val shown = bills.take(3)
+    Column(Modifier.fillMaxWidth()) {
+        SectionHeading(
+            title = "Bills due",
+            trailing = {
+                Text(
+                    text = "ALL BILLS",
+                    style = PassType.monoMicro.copy(letterSpacing = 0.9.sp),
+                    color = palette.muted,
+                    modifier = Modifier
+                        .clickable(role = Role.Button, onClick = onBills)
+                        .padding(vertical = 8.dp),
+                )
+            },
+        )
+        Spacer(Modifier.height(8.dp))
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = palette.boardRow,
+            border = BorderStroke(1.dp, palette.alert.copy(alpha = 0.45f)),
+        ) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                shown.forEach { summary ->
+                    val statusColor = when (summary.status) {
+                        BillStatus.OVERDUE -> palette.danger
+                        BillStatus.DUE_TODAY -> palette.alert
+                        BillStatus.DUE_SOON -> palette.accentText
+                        BillStatus.UPCOMING -> palette.faint
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.Button) { onOpenBill(summary.payment) }
+                            .padding(vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = summary.payment.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.onGround,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            MonoText(
+                                text = "${summary.dueLabel} \u00B7 " +
+                                    (accounts.firstOrNull {
+                                        it.id == summary.payment.accountId
+                                    }?.name ?: "ACCOUNT ARCHIVED"),
+                                color = statusColor,
+                                style = PassType.monoMicro.copy(fontSize = 7.sp),
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = Money.formatPeso(summary.payment.amountCents),
+                            style = PassType.monoData.copy(fontSize = 14.sp),
+                            color = palette.onGround,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "PAY",
+                            style = PassType.monoLabel.copy(fontSize = 8.sp),
+                            color = palette.accentText,
+                            modifier = Modifier
+                                .clickable(role = Role.Button) { onPayBill(summary) }
+                                .padding(8.dp),
+                        )
+                    }
+                    if (summary != shown.last()) {
+                        Hairline(color = palette.boardLine)
+                    }
+                }
+                if (bills.size > shown.size) {
+                    Spacer(Modifier.height(4.dp))
+                    MonoText(
+                        text = "+${bills.size - shown.size} MORE DUE THIS WEEK",
+                        color = palette.faint,
+                        style = PassType.monoMicro.copy(fontSize = 7.sp),
+                    )
+                }
+            }
+        }
     }
 }
 

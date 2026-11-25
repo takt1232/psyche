@@ -27,6 +27,9 @@ abstract class FinanceDao {
     @Query("SELECT * FROM quick_transactions ORDER BY archived ASC, sortOrder ASC, id ASC")
     abstract fun observeQuickTransactions(): Flow<List<QuickTransactionEntity>>
 
+    @Query("SELECT * FROM recurring_payments ORDER BY archived ASC, sortOrder ASC, id ASC")
+    abstract fun observeRecurringPayments(): Flow<List<RecurringPaymentEntity>>
+
     @Query("SELECT * FROM debt_terms")
     abstract fun observeDebtTerms(): Flow<List<DebtTermsEntity>>
 
@@ -45,6 +48,15 @@ abstract class FinanceDao {
     @Query("SELECT * FROM quick_transactions")
     abstract suspend fun allQuickTransactions(): List<QuickTransactionEntity>
 
+    @Query("SELECT * FROM recurring_payments")
+    abstract suspend fun allRecurringPayments(): List<RecurringPaymentEntity>
+
+    @Query("SELECT * FROM recurring_payments WHERE accountId = :accountId AND archived = 0")
+    abstract suspend fun activeRecurringPaymentsForAccount(accountId: Long): List<RecurringPaymentEntity>
+
+    @Query("SELECT * FROM recurring_payments WHERE id = :id")
+    abstract suspend fun recurringPaymentFor(id: Long): RecurringPaymentEntity?
+
     @Query("SELECT * FROM debt_terms")
     abstract suspend fun allDebtTerms(): List<DebtTermsEntity>
 
@@ -59,6 +71,9 @@ abstract class FinanceDao {
 
     @Upsert
     abstract suspend fun upsertQuickTransaction(quickTransaction: QuickTransactionEntity): Long
+
+    @Upsert
+    abstract suspend fun upsertRecurringPayment(payment: RecurringPaymentEntity): Long
 
     @Upsert
     abstract suspend fun upsertCategory(category: CategoryEntity): Long

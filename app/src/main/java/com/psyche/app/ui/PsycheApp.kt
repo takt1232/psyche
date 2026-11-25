@@ -36,19 +36,25 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.psyche.app.R
+import com.psyche.app.notifications.BillReminderScheduler
 import com.psyche.app.data.Account
 import com.psyche.app.data.AccountType
 import com.psyche.app.data.QuickTransaction
+import com.psyche.app.data.RecurringPayment
 import com.psyche.app.data.SavingsGoal
+import com.psyche.app.data.TransactionType
 import com.psyche.app.ui.capture.CaptureContent
 import com.psyche.app.ui.components.PsycheBottomBar
 import com.psyche.app.ui.components.TopFeedbackBanner
 import com.psyche.app.ui.screens.AccountsScreen
 import com.psyche.app.ui.screens.ActivityScreen
+import com.psyche.app.ui.screens.BillsScreen
 import com.psyche.app.ui.screens.DebtDetailScreen
 import com.psyche.app.ui.screens.DebtsScreen
 import com.psyche.app.ui.screens.HomeScreen
 import com.psyche.app.ui.sheets.AccountEditorSheet
+import com.psyche.app.ui.sheets.BillDetailSheet
+import com.psyche.app.ui.sheets.BillEditorSheet
 import com.psyche.app.ui.sheets.CategoriesSheet
 import com.psyche.app.ui.sheets.ContributionSheet
 import com.psyche.app.ui.sheets.DebtEditorSheet
@@ -91,12 +97,16 @@ private sealed interface Overlay {
     data class Entry(val row: ActivityRow) : Overlay
     data object QuickActions : Overlay
     data class QuickEditor(val quickId: Long?) : Overlay
+    data class BillEditor(val billId: Long?) : Overlay
+    data class BillDetail(val billId: Long) : Overlay
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PsycheApp(
     viewModel: FinanceViewModel,
+    requestedTab: String? = null,
+    onRequestedTabConsumed: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = LocalPsychePalette.current
@@ -114,6 +124,27 @@ fun PsycheApp(
         scope.launch { runCatching { QuickWidgetRenderer.updateAll(context) } }
     }
 
+    LaunchedEffect(
+        state.settings.billRemindersEnabled,
+        state.settings.billReminderHour,
+        state.settings.billReminderMinute,
+    ) {
+        BillReminderScheduler.schedule(
+            context = context,
+            enabled = state.settings.billRemindersEnabled,
+            hour = state.settings.billReminderHour,
+            minute = state.settings.billReminderMinute,
+        )
+    }
+
+    LaunchedEffect(requestedTab) {
+        if (requestedTab == MainTab.BILLS.name) {
+            tabName = MainTab.BILLS.name
+            overlay = null
+            onRequestedTabConsumed()
+        }
+    }
+
     fun copySummary() {
         val clipboard = context.getSystemService(ClipboardManager::class.java)
         clipboard?.setPrimaryClip(
@@ -128,6 +159,15 @@ fun PsycheApp(
             ),
         )
         viewModel.notify("Balance summary copied")
+    }
+
+    fun openBillEditor(billId: Long?) {
+        if (state.snapshot.activeSpendAccounts.isEmpty()) {
+            viewModel.notify("Add a cash, bank, or card account before adding a bill.")
+            overlay = Overlay.AccountEditor(null)
+        } else {
+            overlay = Overlay.BillEditor(billId)
+        }
     }
 
     fun addWidget() {
@@ -200,6 +240,8 @@ fun PsycheApp(
                 onClick = {
                     if (tab == MainTab.DEBTS) {
                         overlay = Overlay.DebtEditor(null)
+                    } else if (tab == MainTab.BILLS) {
+                        openBillEditor(null)
                     } else if (state.snapshot.activeSpendAccounts.isEmpty()) {
                         viewModel.notify("Add a starting account before logging money.")
                         overlay = Overlay.AccountEditor(null)
@@ -220,6 +262,7 @@ fun PsycheApp(
                     painter = painterResource(R.drawable.ic_add),
                     contentDescription = when {
                         tab == MainTab.DEBTS -> "Add debt"
+                        tab == MainTab.BILLS -> "Add bill"
                         state.snapshot.activeSpendAccounts.isEmpty() -> "Add an account"
                         else -> "Log expense"
                     },
@@ -246,6 +289,15 @@ fun PsycheApp(
                 onEditAccount = { overlay = Overlay.AccountEditor(it.id) },
                 onAccounts = { tabName = MainTab.ACCOUNTS.name },
                 onActivity = { tabName = MainTab.ACTIVITY.name },
+                onBills = { tabName = MainTab.BILLS.name },
+                onOpenBill = { overlay = Overlay.BillDetail(it.id) },
+                onPayBill = { summary ->
+                    scope.launch {
+                        viewModel.payRecurringPayment(summary.payment).onFailure {
+                            viewModel.notify(it.message ?: "Couldn't pay the bill.")
+                        }
+                    }
+                },
                 onCopySummary = ::copySummary,
             )
 
@@ -257,6 +309,27 @@ fun PsycheApp(
                 onNextMonth = { viewModel.shiftActivityMonth(1) },
                 onResetMonth = viewModel::resetActivityMonth,
                 onCapture = { overlay = Overlay.Capture },
+            )
+
+            MainTab.BILLS -> BillsScreen(
+                state = state,
+                onSettings = { overlay = Overlay.Settings },
+                onAddBill = { openBillEditor(null) },
+                onOpenBill = { overlay = Overlay.BillDetail(it.id) },
+                onPayBill = { summary ->
+                    scope.launch {
+                        viewModel.payRecurringPayment(summary.payment).onFailure {
+                            viewModel.notify(it.message ?: "Couldn't pay the bill.")
+                        }
+                    }
+                },
+                onRestoreBill = { bill ->
+                    scope.launch {
+                        viewModel.restoreRecurringPayment(bill).onFailure {
+                            viewModel.notify(it.message ?: "Couldn't restore the bill.")
+                        }
+                    }
+                },
             )
 
             MainTab.ACCOUNTS -> AccountsScreen(
@@ -473,6 +546,51 @@ fun PsycheApp(
                     balances = state.accountBalances,
                     lastAccountId = state.settings.lastAccountId,
                     collect = current.collect,
+                    onDismiss = { overlay = null },
+                )
+            }
+        }
+
+        is Overlay.BillEditor -> {
+            val bill: RecurringPayment? = current.billId?.let { id ->
+                state.snapshot.recurringPayments.firstOrNull { it.id == id }
+            }
+            if (current.billId != null && bill == null) {
+                overlay = null
+            } else {
+                BillEditorSheet(
+                    viewModel = viewModel,
+                    bill = bill,
+                    accounts = state.snapshot.activeSpendAccounts,
+                    categories = state.snapshot.activeCategories,
+                    lastAccountId = state.settings.lastAccountId,
+                    remindersEnabled = state.settings.billRemindersEnabled,
+                    onDismiss = { overlay = null },
+                )
+            }
+        }
+
+        is Overlay.BillDetail -> {
+            val summary = state.bills.firstOrNull { it.payment.id == current.billId }
+            if (summary == null) {
+                overlay = null
+            } else {
+                BillDetailSheet(
+                    viewModel = viewModel,
+                    summary = summary,
+                    account = state.snapshot.accounts.firstOrNull {
+                        it.id == summary.payment.accountId
+                    },
+                    categoryName = summary.payment.categoryId?.let { id ->
+                        state.snapshot.categories.firstOrNull { it.id == id }?.name
+                    },
+                    history = state.snapshot.entries
+                        .filter {
+                            it.recurringPaymentId == summary.payment.id &&
+                                it.type == TransactionType.EXPENSE
+                        }
+                        .sortedByDescending { it.occurredAt },
+                    onEdit = { openBillEditor(summary.payment.id) },
                     onDismiss = { overlay = null },
                 )
             }

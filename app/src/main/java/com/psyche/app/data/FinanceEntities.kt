@@ -33,6 +33,7 @@ data class CategoryEntity(
         Index("accountId"),
         Index("categoryId"),
         Index("goalId"),
+        Index("recurringPaymentId"),
     ],
 )
 data class LedgerEntryEntity(
@@ -48,6 +49,7 @@ data class LedgerEntryEntity(
     val createdAt: Long,
     val needsAttention: Boolean,
     @ColumnInfo(defaultValue = "0") val interestCents: Long = 0,
+    val recurringPaymentId: Long? = null,
 )
 
 /**
@@ -88,6 +90,36 @@ data class QuickTransactionEntity(
     val accountId: Long,
     val categoryId: Long?,
     val note: String,
+    val sortOrder: Int,
+    val archived: Boolean,
+)
+
+/**
+ * A repeating bill or subscription. This is only a template: paying it writes a
+ * normal ledger expense. [nextOccurrenceIndex] is always measured from
+ * [firstDueAt], so a monthly 31st never drifts to the 28th after February.
+ */
+@Entity(
+    tableName = "recurring_payments",
+    indices = [
+        Index("accountId"),
+        Index("categoryId"),
+    ],
+)
+data class RecurringPaymentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val amountCents: Long,
+    val accountId: Long,
+    val categoryId: Long?,
+    val note: String,
+    val intervalCount: Int,
+    val intervalUnit: String,
+    val firstDueAt: Long,
+    val nextDueAt: Long,
+    val nextOccurrenceIndex: Int,
+    val lastPaidForDueAt: Long?,
+    val lastPaidAt: Long?,
     val sortOrder: Int,
     val archived: Boolean,
 )

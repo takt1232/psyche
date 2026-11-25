@@ -59,6 +59,7 @@ class FinanceRepositoryDebtTest {
         every { dao.observeSettings() } returns flowOf(emptyList())
         every { dao.observeGoals() } returns flowOf(emptyList())
         every { dao.observeQuickTransactions() } returns flowOf(emptyList())
+        every { dao.observeRecurringPayments() } returns flowOf(emptyList())
         every { dao.observeDebtTerms() } returns flowOf(emptyList())
         coEvery { dao.allAccounts() } returns accounts
         coEvery { dao.allGoals() } returns emptyList()

@@ -100,6 +100,22 @@ enum class TransactionType(val storage: String) {
     }
 }
 
+enum class RecurringIntervalUnit(
+    val storage: String,
+    val label: String,
+    val singular: String,
+) {
+    DAY("day", "Days", "day"),
+    WEEK("week", "Weeks", "week"),
+    MONTH("month", "Months", "month"),
+    YEAR("year", "Years", "year");
+
+    companion object {
+        fun fromStorage(value: String): RecurringIntervalUnit =
+            entries.firstOrNull { it.storage == value } ?: MONTH
+    }
+}
+
 data class Account(
     val id: Long,
     val name: String,
@@ -162,6 +178,8 @@ data class LedgerEntry(
      * liability falls by amount, and only the interest moves the net position.
      */
     val interestCents: Long = 0,
+    /** Set when this expense was logged by paying a recurring bill. */
+    val recurringPaymentId: Long? = null,
 ) {
     val totalCashCents: Long get() = amountCents + interestCents
 }
@@ -200,16 +218,65 @@ data class QuickLogResult(
     val type: TransactionType,
 )
 
+/**
+ * A repeating expense template. [nextOccurrenceIndex] is measured from
+ * [firstDueAt] so calendar-month and leap-year clamping never drift.
+ */
+data class RecurringPayment(
+    val id: Long,
+    val name: String,
+    val amountCents: Long,
+    val accountId: Long,
+    val categoryId: Long?,
+    val note: String,
+    val intervalCount: Int,
+    val intervalUnit: RecurringIntervalUnit,
+    val firstDueAt: Long,
+    val nextDueAt: Long,
+    val nextOccurrenceIndex: Int,
+    val lastPaidForDueAt: Long?,
+    val lastPaidAt: Long?,
+    val sortOrder: Int,
+    val archived: Boolean,
+)
+
+/** Enough pre-payment state for the snackbar undo to restore the schedule. */
+data class RecurringPaymentResult(
+    val entryId: Long,
+    val schedule: RecurringPayment,
+    val previousNextOccurrenceIndex: Int,
+    val previousNextDueAt: Long,
+    val previousLastPaidForDueAt: Long?,
+    val previousLastPaidAt: Long?,
+)
+
 data class FinanceSettings(
     val lastAccountId: Long? = null,
     val lastCategoryId: Long? = null,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val billRemindersEnabled: Boolean = true,
+    val billReminderDays: Int = 3,
+    val billReminderHour: Int = 9,
+    val billReminderMinute: Int = 0,
 ) {
     companion object {
         fun from(values: Map<String, String>): FinanceSettings = FinanceSettings(
             lastAccountId = values[SettingsKeys.LAST_ACCOUNT_ID]?.toLongOrNull(),
             lastCategoryId = values[SettingsKeys.LAST_CATEGORY_ID]?.toLongOrNull(),
             themeMode = ThemeMode.fromStorage(values[SettingsKeys.THEME_MODE]),
+            billRemindersEnabled = values[SettingsKeys.BILL_REMINDERS_ENABLED] != "false",
+            billReminderDays = values[SettingsKeys.BILL_REMINDER_DAYS]
+                ?.toIntOrNull()
+                ?.coerceIn(0, 30)
+                ?: 3,
+            billReminderHour = values[SettingsKeys.BILL_REMINDER_HOUR]
+                ?.toIntOrNull()
+                ?.coerceIn(0, 23)
+                ?: 9,
+            billReminderMinute = values[SettingsKeys.BILL_REMINDER_MINUTE]
+                ?.toIntOrNull()
+                ?.coerceIn(0, 59)
+                ?: 0,
         )
     }
 }
@@ -218,6 +285,10 @@ object SettingsKeys {
     const val LAST_ACCOUNT_ID = "last_account_id"
     const val LAST_CATEGORY_ID = "last_category_id"
     const val THEME_MODE = "theme_mode"
+    const val BILL_REMINDERS_ENABLED = "bill_reminders_enabled"
+    const val BILL_REMINDER_DAYS = "bill_reminder_days"
+    const val BILL_REMINDER_HOUR = "bill_reminder_hour"
+    const val BILL_REMINDER_MINUTE = "bill_reminder_minute"
 }
 
 data class FinanceSnapshot(
@@ -226,6 +297,7 @@ data class FinanceSnapshot(
     val entries: List<LedgerEntry> = emptyList(),
     val goals: List<SavingsGoal> = emptyList(),
     val quickTransactions: List<QuickTransaction> = emptyList(),
+    val recurringPayments: List<RecurringPayment> = emptyList(),
     val debtTerms: List<DebtTerms> = emptyList(),
     val settings: FinanceSettings = FinanceSettings(),
 ) {
@@ -234,6 +306,8 @@ data class FinanceSnapshot(
     val activeGoals: List<SavingsGoal> get() = goals.filterNot { it.archived }
     val activeQuickTransactions: List<QuickTransaction>
         get() = quickTransactions.filterNot { it.archived }
+    val activeRecurringPayments: List<RecurringPayment>
+        get() = recurringPayments.filterNot { it.archived }
 
     /** Cash, bank, and e-wallet accounts. */
     val activeLiquidAccounts: List<Account>
@@ -297,6 +371,7 @@ fun LedgerEntryEntity.toDomain() = LedgerEntry(
     createdAt = createdAt,
     needsAttention = needsAttention,
     interestCents = interestCents,
+    recurringPaymentId = recurringPaymentId,
 )
 
 fun DebtTermsEntity.toDomain() = DebtTerms(
@@ -347,6 +422,42 @@ fun QuickTransactionEntity.toDomain() = QuickTransaction(
     archived = archived,
 )
 
+fun RecurringPaymentEntity.toDomain() = RecurringPayment(
+    id = id,
+    name = name,
+    amountCents = amountCents,
+    accountId = accountId,
+    categoryId = categoryId,
+    note = note,
+    intervalCount = intervalCount,
+    intervalUnit = RecurringIntervalUnit.fromStorage(intervalUnit),
+    firstDueAt = firstDueAt,
+    nextDueAt = nextDueAt,
+    nextOccurrenceIndex = nextOccurrenceIndex,
+    lastPaidForDueAt = lastPaidForDueAt,
+    lastPaidAt = lastPaidAt,
+    sortOrder = sortOrder,
+    archived = archived,
+)
+
+fun RecurringPayment.toEntity() = RecurringPaymentEntity(
+    id = id,
+    name = name,
+    amountCents = amountCents,
+    accountId = accountId,
+    categoryId = categoryId,
+    note = note,
+    intervalCount = intervalCount,
+    intervalUnit = intervalUnit.storage,
+    firstDueAt = firstDueAt,
+    nextDueAt = nextDueAt,
+    nextOccurrenceIndex = nextOccurrenceIndex,
+    lastPaidForDueAt = lastPaidForDueAt,
+    lastPaidAt = lastPaidAt,
+    sortOrder = sortOrder,
+    archived = archived,
+)
+
 fun Category.toEntity() = CategoryEntity(
     id = id,
     name = name,
@@ -379,6 +490,7 @@ fun LedgerEntry.toEntity() = LedgerEntryEntity(
     createdAt = createdAt,
     needsAttention = needsAttention,
     interestCents = interestCents,
+    recurringPaymentId = recurringPaymentId,
 )
 
 fun SavingsGoal.toEntity() = GoalEntity(

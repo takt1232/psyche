@@ -23,6 +23,14 @@ and no analytics or cloud backup.
 - A **Debts** tab for loans, BNPL/installments, informal utang, and money owed
   to you. It shows what is due in the next 7 and 30 days, a full amortization
   schedule, and payoff progress.
+- A **Bills** tab for subscriptions and recurring payments: weekly, monthly,
+  yearly, or a custom interval. A bill stores the amount, source account,
+  category, and next due date; paying it logs a normal expense and advances one
+  cycle. Bills do not count in net until paid, and nothing is charged
+  automatically.
+- A **Bills due** card on Home for anything overdue or due within seven days,
+  with one-tap payment and undo. Optional daily local notifications summarise
+  due bills; no network is used.
 - Loan terms support reducing-balance, add-on/flat, and zero-interest methods.
   Only principal counts in `OWED`; future interest is a projection and is
   recorded as an expense when paid.
@@ -90,6 +98,29 @@ is a liability. Interest is recorded when paid and lowers net; the schedule's
 payoff, and editing terms projects forward from today's balance without
 rewriting past payments.
 
+## Bills and subscriptions
+
+The Bills tab is the home for repeating payments that are not debts:
+
+- **Weekly**, **Monthly**, and **Yearly** presets, plus **Custom** for intervals
+  such as every 2 weeks, every 3 months, or every 10 days.
+- A bill stores a name, amount, source account, optional category, note, and
+  anchor date. The next due date is derived from the anchor, so a bill on the
+  31st returns to the 31st after February, and a leap-day bill returns on
+  29 February.
+- **PAY** logs a normal expense from the chosen account and advances exactly one
+  cycle. **Pay a different amount** handles variable bills such as utilities.
+  The snackbar undo removes the expense and restores the previous due date.
+- **Skip this cycle** advances without logging money. **Skip missed** clears
+  past cycles when a bill is more than one cycle overdue.
+- Archived bills stop reminders and leave the due totals, but their paid entries
+  stay in Activity.
+- Bills are reminders and templates. They do not appear in `NET`, `OWED`, or the
+  debt `DUE 7D` figure until an actual payment is logged.
+- Settings → **Bills & reminders** controls the daily local notification, the
+  lead time, and the reminder hour. Android 13+ asks for notification permission;
+  without it, the in-app due states still work.
+
 ## One-tap widget
 
 1. Open **Settings → One-tap actions** and add up to four presets.
@@ -117,6 +148,7 @@ of its own.
 | Kotlin | 2.4.21 |
 | Compose BOM | 2026.09.00 |
 | Room | 2.8.5 |
+| WorkManager | 2.10.5 |
 | KSP | 2.3.12 |
 | compileSdk | 37.0 |
 | targetSdk | 36 |
@@ -175,7 +207,9 @@ ddmlib sometimes times out waiting for the device even though the APK installs f
    already in progress, use **Already paying it** and enter the monthly payment,
    term, payments made, and downpayment.
 4. Add categories only if you want labels on expenses.
-5. Add goals or more accounts later from the Accounts tab.
+5. Add subscriptions or recurring bills from the Bills tab, then set the
+   reminder time in Settings if you want the daily notification.
+6. Add goals or more accounts later from the Accounts tab.
 
 No amounts are prefilled. The default Cash account starts at ₱0 and cannot be
 archived. After setup, create one-tap actions in Settings (or the Home strip),
@@ -190,11 +224,15 @@ Widget taps log immediately; the FAB remains the fallback capture path.
 - Uninstalling or clearing app data removes the ledger permanently.
 - The widget is a launcher surface only. It reads the local Room ledger and logs
   through a manifest broadcast receiver; it does not add network access.
+- Bill reminders are scheduled locally by WorkManager. The worker reads the same
+  Room database, posts a local notification, and never uses the network.
 - The version 1.1 database migration drops the retired budget and allocation
   tables. Accounts, entries, goals, one-tap actions, and settings are preserved.
 - The version 1.4 database (schema v6) adds `debt_terms`,
   `ledger_entries.interestCents`, and `debt_terms.downPaymentCents`.
   Existing accounts, entries, goals, one-tap actions, and settings are preserved.
+- The version 1.5 database (schema v7) adds `recurring_payments` and
+  `ledger_entries.recurringPaymentId`. Existing data is preserved.
 
 ## Project structure
 
@@ -212,14 +250,18 @@ app/src/main/java/com/psyche/app/
 │   ├── QuickActionReceiver.kt
 │   ├── QuickTransactionWidget.kt
 │   └── QuickWidgetRenderer.kt
+├── notifications/
+│   ├── BillReminderNotifier.kt
+│   ├── BillReminderScheduler.kt
+│   └── BillReminderWorker.kt
 ├── ui/
 │   ├── FinanceUiState.kt
 │   ├── FinanceViewModel.kt
 │   ├── PsycheApp.kt
 │   ├── capture/
 │   ├── components/
-│   ├── screens/
-│   ├── sheets/
+│   ├── screens/          (Home, Activity, Bills, Accounts, Debts)
+│   ├── sheets/           (capture, bills, debts, settings)
 │   └── theme/
 └── util/
     ├── DebtMath.kt
@@ -227,7 +269,8 @@ app/src/main/java/com/psyche/app/
     ├── LedgerMath.kt
     ├── Money.kt
     ├── MonthMath.kt
-    └── PositionMath.kt
+    ├── PositionMath.kt
+    └── RecurringMath.kt
 ```
 
 The visual system is documented in [DESIGN.md](DESIGN.md); the product truth is in
@@ -253,6 +296,11 @@ classpath.
   limit, and the account-archive guard.
 - `FinanceRepositoryDebtTest` covers debt-payment splits, overpayment rejection,
   existing balances, BNPL purchases, borrowing, and lending.
+- `RecurringMathTest` covers weekly, monthly, yearly, and custom cycles,
+  month-end clamping, leap days, overdue counts, and monthly equivalents.
+- `FinanceRepositoryRecurringTest` covers bill creation, linked payments,
+  duplicate-payment rejection, undo, skipping, schedule-preserving edits, and
+  account guards.
 
 ```powershell
 .\gradlew.bat testDebugUnitTest
