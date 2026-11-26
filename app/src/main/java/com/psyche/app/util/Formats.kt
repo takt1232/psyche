@@ -33,6 +33,40 @@ object Formats {
     fun weekdayDate(instant: Long, zone: ZoneId = ZoneId.systemDefault()): String =
         Instant.ofEpochMilli(instant).atZone(zone).format(weekdayDayFormatter).uppercase(locale)
 
+    fun weekdayDate(date: LocalDate): String =
+        date.format(weekdayDayFormatter).uppercase(locale)
+
+    /** A DTR time range; marks a shift that crosses midnight. */
+    fun timeRange(
+        startAt: Long,
+        endAt: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): String {
+        val start = Instant.ofEpochMilli(startAt).atZone(zone)
+        val end = Instant.ofEpochMilli(endAt).atZone(zone)
+        val nextDay = if (end.toLocalDate().isAfter(start.toLocalDate())) " (+1D)" else ""
+        return "${start.format(timeFormatter)} \u2013 ${end.format(timeFormatter)}$nextDay"
+    }
+
+    /** Compact worked duration such as 4H or 4H 30M. */
+    fun duration(minutes: Int): String {
+        val safe = minutes.coerceAtLeast(0)
+        val hours = safe / 60
+        val remainder = safe % 60
+        return when {
+            hours == 0 -> "${remainder}M"
+            remainder == 0 -> "${hours}H"
+            else -> "${hours}H ${remainder}M"
+        }
+    }
+
+    /** Decimal hours for summary cells, dropping a trailing .0. */
+    fun decimalHours(minutes: Int): String {
+        val hours = minutes.coerceAtLeast(0) / 60.0
+        val value = String.format(Locale.US, "%.1f", hours)
+        return (if (value.endsWith(".0")) value.dropLast(2) else value) + "H"
+    }
+
     fun monthTitle(month: YearMonth): String {
         val name = month.format(monthFormatter)
         return "$name ${month.year}"

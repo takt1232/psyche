@@ -19,6 +19,8 @@ import com.psyche.app.data.SavingsGoal
 import com.psyche.app.data.SettingsKeys
 import com.psyche.app.data.ThemeMode
 import com.psyche.app.data.TransactionType
+import com.psyche.app.data.WorkEntry
+import com.psyche.app.data.WorkSalaryResult
 import com.psyche.app.util.Money
 import com.psyche.app.util.PositionSummary
 import java.time.Clock
@@ -45,12 +47,14 @@ class FinanceViewModel(
 ) : ViewModel() {
 
     private val activityMonth = MutableStateFlow(YearMonth.now(clock))
+    private val workMonth = MutableStateFlow(YearMonth.now(clock))
     private val today = MutableStateFlow(LocalDate.now(clock))
 
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 8)
     val events = _events.asSharedFlow()
 
     private var lastDeleted: LedgerEntry? = null
+    private var lastDeletedWork: WorkEntry? = null
 
     init {
         viewModelScope.launch {
@@ -68,11 +72,13 @@ class FinanceViewModel(
         repository.snapshot,
         activityMonth,
         today,
-    ) { snapshot, activity, currentDay ->
+        workMonth,
+    ) { snapshot, activity, currentDay, currentWorkMonth ->
         FinanceStateBuilder.build(
             snapshot = snapshot,
             today = currentDay,
             activityMonth = activity,
+            workMonth = currentWorkMonth,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -81,6 +87,7 @@ class FinanceViewModel(
             isLoading = true,
             today = LocalDate.now(clock),
             activityMonth = YearMonth.now(clock),
+            workMonth = YearMonth.now(clock),
             position = PositionSummary.empty(LocalDate.now(clock)),
         ),
     )
@@ -93,6 +100,9 @@ class FinanceViewModel(
         if (activityMonth.value == previousMonth) {
             activityMonth.value = YearMonth.from(current)
         }
+        if (workMonth.value == previousMonth) {
+            workMonth.value = YearMonth.from(current)
+        }
         today.value = current
     }
 
@@ -102,6 +112,14 @@ class FinanceViewModel(
 
     fun resetActivityMonth() {
         activityMonth.value = YearMonth.now(clock)
+    }
+
+    fun shiftWorkMonth(months: Long) {
+        workMonth.update { it.plusMonths(months) }
+    }
+
+    fun resetWorkMonth() {
+        workMonth.value = YearMonth.now(clock)
     }
 
     suspend fun recordCapture(
@@ -323,6 +341,29 @@ class FinanceViewModel(
                         }
                         .onFailure { _events.emit(UiEvent("Couldn't restore. Try again.")) }
                 }
+            }
+
+            SnackbarFollowUp.UndoWorkDelete -> viewModelScope.launch {
+                val deleted = lastDeletedWork
+                if (deleted == null) {
+                    _events.emit(UiEvent("Nothing to restore"))
+                } else {
+                    runCatching { repository.restoreWorkEntry(deleted) }
+                        .onSuccess {
+                            lastDeletedWork = null
+                            _events.emit(UiEvent("Work entry restored"))
+                        }
+                        .onFailure {
+                            _events.emit(UiEvent(it.message ?: "Couldn't restore the work entry."))
+                        }
+                }
+            }
+
+            is SnackbarFollowUp.UndoWorkSalary -> viewModelScope.launch {
+                undoWorkSalary(followUp.payoutId)
+                    .onFailure {
+                        _events.emit(UiEvent(it.message ?: "Couldn't reverse the salary receipt."))
+                    }
             }
 
             is SnackbarFollowUp.OpenEntry -> Unit
@@ -571,6 +612,67 @@ class FinanceViewModel(
     suspend fun skipMissedRecurringPayment(payment: RecurringPayment): Result<Unit> = runCatching {
         repository.skipMissedRecurring(payment.id)
         _events.emit(UiEvent("Skipped missed cycles"))
+    }
+
+    suspend fun createWorkEntry(
+        client: String,
+        task: String,
+        startAt: Long,
+        endAt: Long,
+        dayRateCents: Long,
+        dayMinutes: Int,
+    ): Result<Long> = runCatching {
+        val id = repository.addWorkEntry(
+            client = client,
+            task = task,
+            startAt = startAt,
+            endAt = endAt,
+            dayRateCents = dayRateCents,
+            dayMinutes = dayMinutes,
+        )
+        _events.emit(UiEvent("Work entry added"))
+        id
+    }
+
+    suspend fun updateWorkEntry(entry: WorkEntry): Result<Unit> = runCatching {
+        repository.updateWorkEntry(entry)
+        _events.emit(UiEvent("Work entry updated"))
+    }
+
+    suspend fun deleteWorkEntry(entry: WorkEntry): Result<Unit> = runCatching {
+        repository.deleteWorkEntry(entry.id)
+        lastDeletedWork = entry
+        _events.emit(
+            UiEvent(
+                message = "Work entry deleted",
+                actionLabel = "UNDO",
+                followUp = SnackbarFollowUp.UndoWorkDelete,
+            ),
+        )
+    }
+
+    suspend fun receiveWorkSalary(
+        accountId: Long,
+        note: String,
+    ): Result<WorkSalaryResult> = runCatching {
+        val result = repository.receiveWorkSalary(accountId, note)
+        _events.emit(
+            UiEvent(
+                message = "Salary received \u00B7 ${Money.formatPeso(result.totalCents)}",
+                actionLabel = "UNDO",
+                followUp = SnackbarFollowUp.UndoWorkSalary(result.payoutId),
+            ),
+        )
+        result
+    }
+
+    suspend fun undoWorkSalary(payoutId: Long): Result<Unit> = runCatching {
+        repository.undoWorkSalary(payoutId)
+        _events.emit(UiEvent("Salary receipt reversed"))
+    }
+
+    fun setWorkDayMinutes(minutes: Int) {
+        viewModelScope.launch { repository.setWorkDayMinutes(minutes) }
     }
 
     fun setThemeMode(mode: ThemeMode) {

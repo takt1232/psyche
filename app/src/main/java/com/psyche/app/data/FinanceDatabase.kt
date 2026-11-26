@@ -18,12 +18,16 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DebtTermsEntity::class,
         EntryRevisionEntity::class,
         SettingEntity::class,
+        WorkEntryEntity::class,
+        WorkPayoutEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class FinanceDatabase : RoomDatabase() {
     abstract fun financeDao(): FinanceDao
+
+    abstract fun workDao(): WorkDao
 
     companion object {
         private val feedDefaultAccount = object : RoomDatabase.Callback() {
@@ -244,6 +248,55 @@ abstract class FinanceDatabase : RoomDatabase() {
             }
         }
 
+        private val migration8To9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `work_entries` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `client` TEXT NOT NULL,
+                        `task` TEXT NOT NULL,
+                        `startAt` INTEGER NOT NULL,
+                        `endAt` INTEGER NOT NULL,
+                        `dayRateCents` INTEGER NOT NULL,
+                        `dayMinutes` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `payoutId` INTEGER
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_work_entries_startAt` " +
+                        "ON `work_entries` (`startAt`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_work_entries_payoutId` " +
+                        "ON `work_entries` (`payoutId`)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `work_payouts` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `paidAt` INTEGER NOT NULL,
+                        `totalCents` INTEGER NOT NULL,
+                        `accountId` INTEGER NOT NULL,
+                        `ledgerEntryId` INTEGER,
+                        `note` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_work_payouts_paidAt` " +
+                        "ON `work_payouts` (`paidAt`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_work_payouts_accountId` " +
+                        "ON `work_payouts` (`accountId`)",
+                )
+            }
+        }
+
         fun build(context: Context): FinanceDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
@@ -258,6 +311,7 @@ abstract class FinanceDatabase : RoomDatabase() {
                     migration5To6,
                     migration6To7,
                     migration7To8,
+                    migration8To9,
                 )
                 .addCallback(feedDefaultAccount)
                 .build()

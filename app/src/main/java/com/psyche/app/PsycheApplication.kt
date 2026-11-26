@@ -20,7 +20,11 @@ class PsycheApplication : Application() {
     val financeDatabase: FinanceDatabase by lazy { FinanceDatabase.build(this) }
 
     val financeRepository: FinanceRepository by lazy {
-        FinanceRepository(financeDatabase.financeDao(), financeDatabase)
+        FinanceRepository(
+            dao = financeDatabase.financeDao(),
+            database = financeDatabase,
+            workDao = financeDatabase.workDao(),
+        )
     }
 
     override fun onCreate() {

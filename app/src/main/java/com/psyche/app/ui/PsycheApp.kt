@@ -51,6 +51,7 @@ import com.psyche.app.ui.screens.ActivityScreen
 import com.psyche.app.ui.screens.BillsScreen
 import com.psyche.app.ui.screens.DebtDetailScreen
 import com.psyche.app.ui.screens.DebtsScreen
+import com.psyche.app.ui.screens.DtrScreen
 import com.psyche.app.ui.screens.HomeScreen
 import com.psyche.app.ui.sheets.AccountEditorSheet
 import com.psyche.app.ui.sheets.BillDetailSheet
@@ -63,11 +64,14 @@ import com.psyche.app.ui.sheets.EntryDetailSheet
 import com.psyche.app.ui.sheets.GoalEditorSheet
 import com.psyche.app.ui.sheets.GoalReleaseSheet
 import com.psyche.app.ui.sheets.LedgerChangesSheet
+import com.psyche.app.ui.sheets.MoreSheet
 import com.psyche.app.ui.sheets.QuickTransactionEditorSheet
 import com.psyche.app.ui.sheets.QuickTransactionsSheet
 import com.psyche.app.ui.sheets.ReconcileSheet
 import com.psyche.app.ui.sheets.SettingsSheet
 import com.psyche.app.ui.sheets.TransferSheet
+import com.psyche.app.ui.sheets.WorkEntrySheet
+import com.psyche.app.ui.sheets.WorkSalarySheet
 import com.psyche.app.ui.sheets.WriteOffSheet
 import com.psyche.app.ui.theme.LocalPsychePalette
 import com.psyche.app.util.ActivityRow
@@ -107,6 +111,9 @@ private sealed interface Overlay {
     data class QuickEditor(val quickId: Long?) : Overlay
     data class BillEditor(val billId: Long?) : Overlay
     data class BillDetail(val billId: Long) : Overlay
+    data object More : Overlay
+    data class WorkEditor(val entryId: Long?) : Overlay
+    data object WorkSalary : Overlay
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -241,6 +248,8 @@ fun PsycheApp(
                     tabName = it.name
                     overlay = null
                 },
+                onMore = { overlay = Overlay.More },
+                moreSelected = tab == MainTab.WORK || overlay is Overlay.More,
             )
         },
         floatingActionButton = {
@@ -250,6 +259,8 @@ fun PsycheApp(
                         overlay = Overlay.DebtEditor(null)
                     } else if (tab == MainTab.BILLS) {
                         openBillEditor(null)
+                    } else if (tab == MainTab.WORK) {
+                        overlay = Overlay.WorkEditor(null)
                     } else if (state.snapshot.activeSpendAccounts.isEmpty()) {
                         viewModel.notify("Add a starting account before logging money.")
                         overlay = Overlay.AccountEditor(null)
@@ -271,6 +282,7 @@ fun PsycheApp(
                     contentDescription = when {
                         tab == MainTab.DEBTS -> "Add debt"
                         tab == MainTab.BILLS -> "Add bill"
+                        tab == MainTab.WORK -> "Add work entry"
                         state.snapshot.activeSpendAccounts.isEmpty() -> "Add an account"
                         else -> "Log expense"
                     },
@@ -370,6 +382,25 @@ fun PsycheApp(
                     scope.launch { viewModel.restoreAccount(account) }
                 },
                 )
+
+            MainTab.WORK -> DtrScreen(
+                state = state,
+                onSettings = { overlay = Overlay.Settings },
+                onAddEntry = { overlay = Overlay.WorkEditor(null) },
+                onOpenEntry = { overlay = Overlay.WorkEditor(it.id) },
+                onReceiveSalary = { overlay = Overlay.WorkSalary },
+                onUndoPayout = { payout ->
+                    scope.launch {
+                        viewModel.undoWorkSalary(payout.id)
+                            .onFailure {
+                                viewModel.notify(it.message ?: "Couldn't reverse the salary receipt.")
+                            }
+                    }
+                },
+                onPreviousMonth = { viewModel.shiftWorkMonth(-1) },
+                onNextMonth = { viewModel.shiftWorkMonth(1) },
+                onResetMonth = viewModel::resetWorkMonth,
+            )
         }
         }
     }
@@ -661,6 +692,59 @@ fun PsycheApp(
                 )
             }
         }
+
+        Overlay.More -> MoreSheet(
+            unpaidCents = state.workUnpaidCents,
+            unpaidCount = state.workUnpaidCount,
+            onOpenWork = {
+                tabName = MainTab.WORK.name
+                overlay = null
+            },
+            onOpenSettings = { overlay = Overlay.Settings },
+            onDismiss = { overlay = null },
+        )
+
+        is Overlay.WorkEditor -> {
+            val entry = current.entryId?.let { id ->
+                state.snapshot.workEntries.firstOrNull { it.id == id }
+            }
+            if (current.entryId != null && entry == null) {
+                overlay = null
+            } else {
+                val payout = entry?.payoutId?.let { id ->
+                    state.snapshot.workPayouts.firstOrNull { it.id == id }
+                }
+                WorkEntrySheet(
+                    viewModel = viewModel,
+                    entry = entry,
+                    payout = payout,
+                    payoutAccountName = payout?.let { receipt ->
+                        state.snapshot.accounts.firstOrNull { it.id == receipt.accountId }?.name
+                    },
+                    defaultDayRateCents = state.settings.workLastDayRateCents,
+                    defaultDayMinutes = state.settings.workDayMinutes,
+                    onDismiss = { overlay = null },
+                    onUndoPayout = { receipt ->
+                        scope.launch {
+                            viewModel.undoWorkSalary(receipt.id)
+                                .onFailure {
+                                    viewModel.notify(
+                                        it.message ?: "Couldn't reverse the salary receipt.",
+                                    )
+                                }
+                        }
+                    },
+                )
+            }
+        }
+
+        Overlay.WorkSalary -> WorkSalarySheet(
+            viewModel = viewModel,
+            unpaid = state.workUnpaid,
+            accounts = state.snapshot.activeLiquidAccounts,
+            lastAccountId = state.settings.lastAccountId,
+            onDismiss = { overlay = null },
+        )
 
         is Overlay.Entry -> EntryDetailSheet(
             viewModel = viewModel,

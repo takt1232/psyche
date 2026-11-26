@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -702,6 +703,8 @@ fun StatCell(
 fun PsycheBottomBar(
     selected: MainTab,
     onSelect: (MainTab) -> Unit,
+    onMore: () -> Unit,
+    moreSelected: Boolean = false,
 ) {
     val palette = LocalPsychePalette.current
     Column(
@@ -717,40 +720,61 @@ fun PsycheBottomBar(
                 .height(66.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
-            MainTab.entries.forEach { tab ->
-                val selectedTab = tab == selected
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .selectableTab(
-                            selected = selectedTab,
-                            onClick = { onSelect(tab) },
-                        )
-                        .padding(top = 9.dp, bottom = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(tab.icon),
-                        contentDescription = null,
-                        tint = if (selectedTab) palette.accentText else palette.navInactive,
-                        modifier = Modifier.size(21.dp),
-                    )
-                    Spacer(Modifier.height(5.dp))
-                    Text(
-                        text = tab.label.uppercase(Locale.US),
-                        style = PassType.monoMicro.copy(
-                            fontSize = 8.sp,
-                            letterSpacing = 1.1.sp,
-                            fontWeight = if (selectedTab) FontWeight.Bold else FontWeight.Medium,
-                        ),
-                        color = if (selectedTab) palette.accentText else palette.navInactive,
-                        maxLines = 1,
-                    )
-                }
+            MainTab.bottomTabs.forEach { tab ->
+                BottomBarItem(
+                    label = tab.label,
+                    icon = tab.icon,
+                    selected = tab == selected,
+                    onClick = { onSelect(tab) },
+                )
             }
+            BottomBarItem(
+                label = "More",
+                icon = R.drawable.ic_more,
+                selected = moreSelected,
+                onClick = onMore,
+            )
         }
+    }
+}
+
+@Composable
+private fun RowScope.BottomBarItem(
+    label: String,
+    icon: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = LocalPsychePalette.current
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .heightIn(min = 48.dp)
+            .selectableTab(
+                selected = selected,
+                onClick = onClick,
+            )
+            .padding(top = 9.dp, bottom = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = null,
+            tint = if (selected) palette.accentText else palette.navInactive,
+            modifier = Modifier.size(21.dp),
+        )
+        Spacer(Modifier.height(5.dp))
+        Text(
+            text = label.uppercase(Locale.US),
+            style = PassType.monoMicro.copy(
+                fontSize = 8.sp,
+                letterSpacing = 1.1.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            ),
+            color = if (selected) palette.accentText else palette.navInactive,
+            maxLines = 1,
+        )
     }
 }
 

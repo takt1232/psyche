@@ -7,10 +7,12 @@ import com.psyche.app.util.LedgerMath
 import com.psyche.app.util.LedgerRules
 import com.psyche.app.util.Money
 import com.psyche.app.util.RecurringMath
+import com.psyche.app.util.WorkMath
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -26,6 +28,7 @@ class FinanceRepository(
     private val dao: FinanceDao,
     private val database: RoomDatabase? = null,
     private val now: () -> Long = System::currentTimeMillis,
+    private val workDao: WorkDao? = null,
 ) {
 
     /** Serialises balance-checked writes so two fast widget taps cannot overdraw. */
@@ -57,7 +60,13 @@ class FinanceRepository(
         ) { goals, quickTransactions, recurringPayments ->
             Triple(goals, quickTransactions, recurringPayments)
         },
-    ) { ledger, extras ->
+        combine(
+            workDao?.observeWorkEntries() ?: flowOf(emptyList<WorkEntryEntity>()),
+            workDao?.observeWorkPayouts() ?: flowOf(emptyList<WorkPayoutEntity>()),
+        ) { workEntries, workPayouts ->
+            workEntries to workPayouts
+        },
+    ) { ledger, extras, work ->
         FinanceSnapshot(
             accounts = ledger.accounts.map { it.toDomain() },
             categories = ledger.categories.map { it.toDomain() },
@@ -67,6 +76,8 @@ class FinanceRepository(
             recurringPayments = extras.third.map { it.toDomain() },
             debtTerms = ledger.debtTerms.map { it.toDomain() },
             settings = FinanceSettings.from(ledger.settings),
+            workEntries = work.first.map { it.toDomain() },
+            workPayouts = work.second.map { it.toDomain() },
         )
     }
 
@@ -134,23 +145,39 @@ class FinanceRepository(
         lightRow: Boolean = true,
     ): Long = writeMutex.withLock {
         inTransaction {
-            val destination = accountBalanceFor(accountId)
-            require(!destination.account.archived) { "This account is closed. Choose an active account." }
-            require(destination.account.type.isLiquid) {
-                "Income must land in a cash or bank account. Use Reconcile for a card credit or refund."
-            }
-            addEntry(
-                type = TransactionType.INCOME,
+            addIncomeLocked(
                 amountCents = amountCents,
                 accountId = accountId,
-                categoryId = null,
-                transferAccountId = null,
-                goalId = null,
                 description = description,
                 occurredAt = occurredAt,
                 lightRow = lightRow,
             )
         }
+    }
+
+    private suspend fun addIncomeLocked(
+        amountCents: Long,
+        accountId: Long,
+        description: String,
+        occurredAt: Long,
+        lightRow: Boolean,
+    ): Long {
+        val destination = accountBalanceFor(accountId)
+        require(!destination.account.archived) { "This account is closed. Choose an active account." }
+        require(destination.account.type.isLiquid) {
+            "Income must land in a cash or bank account. Use Reconcile for a card credit or refund."
+        }
+        return addEntry(
+            type = TransactionType.INCOME,
+            amountCents = amountCents,
+            accountId = accountId,
+            categoryId = null,
+            transferAccountId = null,
+            goalId = null,
+            description = description,
+            occurredAt = occurredAt,
+            lightRow = lightRow,
+        )
     }
 
     suspend fun addTransfer(
@@ -1875,6 +1902,207 @@ class FinanceRepository(
         setSetting(SettingsKeys.BILL_REMINDER_HOUR, hour.coerceIn(0, 23).toString())
         setSetting(SettingsKeys.BILL_REMINDER_MINUTE, minute.coerceIn(0, 59).toString())
     }
+
+    // ---- Work log (DTR) ----
+
+    suspend fun addWorkEntry(
+        client: String,
+        task: String,
+        startAt: Long,
+        endAt: Long,
+        dayRateCents: Long,
+        dayMinutes: Int = WorkMath.DEFAULT_DAY_MINUTES,
+    ): Long = writeMutex.withLock {
+        val work = requireWorkDao()
+        inTransaction {
+            validateWorkEntry(client, task, startAt, endAt, dayRateCents, dayMinutes)
+            val id = work.insertWorkEntry(
+                WorkEntryEntity(
+                    client = client.trim(),
+                    task = task.trim(),
+                    startAt = startAt,
+                    endAt = endAt,
+                    dayRateCents = dayRateCents,
+                    dayMinutes = dayMinutes,
+                    createdAt = now(),
+                ),
+            )
+            setSetting(SettingsKeys.WORK_LAST_DAY_RATE_CENTS, dayRateCents.toString())
+            id
+        }
+    }
+
+    suspend fun updateWorkEntry(entry: WorkEntry) = writeMutex.withLock {
+        val work = requireWorkDao()
+        inTransaction {
+            val existing = work.workEntryFor(entry.id)?.toDomain()
+                ?: error("This work entry no longer exists.")
+            require(existing.payoutId == null) {
+                "This entry is already paid. Undo the salary receipt before changing it."
+            }
+            validateWorkEntry(
+                client = entry.client,
+                task = entry.task,
+                startAt = entry.startAt,
+                endAt = entry.endAt,
+                dayRateCents = entry.dayRateCents,
+                dayMinutes = entry.dayMinutes,
+            )
+            work.updateWorkEntry(
+                entry.copy(
+                    client = entry.client.trim(),
+                    task = entry.task.trim(),
+                    createdAt = existing.createdAt,
+                    payoutId = null,
+                ).toEntity(),
+            )
+            setSetting(SettingsKeys.WORK_LAST_DAY_RATE_CENTS, entry.dayRateCents.toString())
+        }
+    }
+
+    suspend fun deleteWorkEntry(id: Long) = writeMutex.withLock {
+        val work = requireWorkDao()
+        inTransaction {
+            val existing = work.workEntryFor(id)?.toDomain()
+                ?: error("This work entry no longer exists.")
+            require(existing.payoutId == null) {
+                "This entry is already paid. Undo the salary receipt before deleting it."
+            }
+            work.deleteWorkEntry(id)
+        }
+    }
+
+    suspend fun restoreWorkEntry(entry: WorkEntry) = writeMutex.withLock {
+        val work = requireWorkDao()
+        inTransaction {
+            require(entry.payoutId == null) {
+                "A paid entry cannot be restored as unpaid."
+            }
+            validateWorkEntry(
+                client = entry.client,
+                task = entry.task,
+                startAt = entry.startAt,
+                endAt = entry.endAt,
+                dayRateCents = entry.dayRateCents,
+                dayMinutes = entry.dayMinutes,
+            )
+            work.restoreWorkEntry(entry.toEntity())
+        }
+    }
+
+    suspend fun setWorkDayMinutes(minutes: Int) {
+        setSetting(
+            SettingsKeys.WORK_DAY_MINUTES,
+            minutes.coerceIn(60, WorkMath.MINUTES_PER_DAY).toString(),
+        )
+    }
+
+    /**
+     * Marks every unpaid work entry up to today as paid and posts one finance
+     * income entry. The work rows, payout receipt, and income move together in
+     * one transaction, so a failure can never mark work paid without the money.
+     */
+    suspend fun receiveWorkSalary(
+        accountId: Long,
+        note: String = "DTR salary",
+    ): WorkSalaryResult = writeMutex.withLock {
+        val work = requireWorkDao()
+        inTransaction {
+            val paidAt = now()
+            val zone = ZoneId.systemDefault()
+            val endOfToday = Instant.ofEpochMilli(paidAt)
+                .atZone(zone)
+                .toLocalDate()
+                .plusDays(1)
+                .atStartOfDay(zone)
+                .toInstant()
+                .toEpochMilli()
+            val unpaid = work.unpaidEntriesUpTo(endOfToday).map { it.toDomain() }
+            require(unpaid.isNotEmpty()) { "There is no unpaid work to receive." }
+            val totalCents = unpaid.sumOf { WorkMath.earnedCents(it) }
+            require(totalCents > 0L) { "The unpaid work has no earnings yet." }
+            val cleanNote = note.trim().ifBlank { "DTR salary" }
+            val incomeEntryId = addIncomeLocked(
+                amountCents = totalCents,
+                accountId = accountId,
+                description = cleanNote,
+                occurredAt = paidAt,
+                lightRow = true,
+            )
+            val payoutId = work.insertWorkPayout(
+                WorkPayoutEntity(
+                    paidAt = paidAt,
+                    totalCents = totalCents,
+                    accountId = accountId,
+                    ledgerEntryId = incomeEntryId,
+                    note = cleanNote,
+                    createdAt = paidAt,
+                ),
+            )
+            work.markPaid(unpaid.map { it.id }, payoutId)
+            WorkSalaryResult(
+                payoutId = payoutId,
+                incomeEntryId = incomeEntryId,
+                totalCents = totalCents,
+                entryCount = unpaid.size,
+            )
+        }
+    }
+
+    suspend fun undoWorkSalary(payoutId: Long) = writeMutex.withLock {
+        val work = requireWorkDao()
+        inTransaction {
+            val payout = work.workPayoutFor(payoutId)?.toDomain()
+                ?: error("This salary receipt no longer exists.")
+            payout.ledgerEntryId?.let { entryId ->
+                val entity = dao.entryFor(entryId)
+                if (entity != null) {
+                    val entry = entity.toDomain()
+                    require(entry.type == TransactionType.INCOME) {
+                        "The linked finance entry is not income. Reverse it from Activity instead."
+                    }
+                    dao.insertRevision(
+                        revisionEntity(
+                            entryId = entryId,
+                            action = EntryRevisionAction.DELETE,
+                            reason = "Work salary reversed",
+                            before = entry.toSnapshot(),
+                            after = null,
+                        ),
+                    )
+                    dao.deleteEntry(entryId)
+                }
+            }
+            work.clearPayout(payoutId)
+            work.deleteWorkPayout(payoutId)
+        }
+    }
+
+    private fun validateWorkEntry(
+        client: String,
+        task: String,
+        startAt: Long,
+        endAt: Long,
+        dayRateCents: Long,
+        dayMinutes: Int,
+    ) {
+        require(task.isNotBlank()) { "Describe what you did." }
+        require(client.length <= 80) { "Keep the client name under 80 characters." }
+        require(startAt > 0L) { "Choose a valid date and start time." }
+        require(endAt > startAt) { "The end time must be after the start time." }
+        require(WorkMath.durationMinutes(startAt, endAt) in 1..WorkMath.MINUTES_PER_DAY) {
+            "A work entry must be between 1 minute and 24 hours."
+        }
+        require(dayRateCents in 1..Money.MAX_AMOUNT_CENTS) {
+            "Enter a day rate between \u20B10.01 and \u20B1999,999.99."
+        }
+        require(dayMinutes in 60..WorkMath.MINUTES_PER_DAY) {
+            "Choose a standard day between 1 and 24 hours."
+        }
+    }
+
+    private fun requireWorkDao(): WorkDao =
+        workDao ?: error("The work log is not available.")
 
     companion object {
         const val ENTRY_EDIT_WINDOW_MS = 24L * 60L * 60L * 1000L

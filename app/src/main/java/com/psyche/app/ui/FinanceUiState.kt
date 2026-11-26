@@ -11,6 +11,7 @@ import com.psyche.app.data.QuickTransaction
 import com.psyche.app.data.RecurringIntervalUnit
 import com.psyche.app.data.RecurringPaymentResult
 import com.psyche.app.data.AccountType
+import com.psyche.app.data.WorkPayout
 import com.psyche.app.util.AccountBalance
 import com.psyche.app.util.ActivityRow
 import com.psyche.app.util.DebtMath
@@ -23,6 +24,9 @@ import com.psyche.app.util.PositionMath
 import com.psyche.app.util.PositionSummary
 import com.psyche.app.util.RecurringMath
 import com.psyche.app.util.RecurringSummary
+import com.psyche.app.util.WorkMath
+import com.psyche.app.util.WorkMonthSummary
+import com.psyche.app.util.WorkUnpaidSummary
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -39,8 +43,12 @@ data class FinanceUiState(
     val snapshot: FinanceSnapshot = FinanceSnapshot(),
     val today: LocalDate = LocalDate.now(),
     val activityMonth: YearMonth = YearMonth.now(),
+    val workMonth: YearMonth = YearMonth.now(),
     val homeActivity: ActivityMonthView? = null,
     val activity: ActivityMonthView? = null,
+    val workSummary: WorkMonthSummary? = null,
+    val workPayouts: List<WorkPayout> = emptyList(),
+    val workUnpaid: WorkUnpaidSummary = WorkUnpaidSummary(emptyList(), 0),
     val position: PositionSummary = PositionSummary.empty(),
     val accountBalances: List<AccountBalance> = emptyList(),
     val goals: List<GoalProgress> = emptyList(),
@@ -64,6 +72,8 @@ data class FinanceUiState(
     val receivableAccountCount: Int get() = receivables.size
     val activeBills: List<RecurringSummary> get() = bills.filterNot { it.payment.archived }
     val billCount: Int get() = activeBills.size
+    val workUnpaidCents: Long get() = workUnpaid.totalCents
+    val workUnpaidCount: Int get() = workUnpaid.entryCount
 }
 
 object FinanceStateBuilder {
@@ -71,6 +81,7 @@ object FinanceStateBuilder {
         snapshot: FinanceSnapshot,
         today: LocalDate,
         activityMonth: YearMonth = YearMonth.from(today),
+        workMonth: YearMonth = YearMonth.from(today),
     ): FinanceUiState {
         val homeMonth = YearMonth.from(today)
         val balances = LedgerMath.accountBalances(snapshot.activeAccounts, snapshot.entries)
@@ -98,6 +109,10 @@ object FinanceStateBuilder {
             snapshot = snapshot,
             today = today,
             activityMonth = activityMonth,
+            workMonth = workMonth,
+            workSummary = WorkMath.summarizeMonth(snapshot.workEntries, workMonth),
+            workPayouts = WorkMath.payoutsInMonth(snapshot.workPayouts, workMonth),
+            workUnpaid = WorkMath.summarizeUnpaid(snapshot.workEntries, today),
             homeActivity = activityView(
                 snapshot = snapshot,
                 month = homeMonth,
@@ -215,6 +230,8 @@ sealed interface SnackbarFollowUp {
     data class UndoCreate(val entryId: Long) : SnackbarFollowUp
     data class UndoRecurringPayment(val result: RecurringPaymentResult) : SnackbarFollowUp
     data object UndoDelete : SnackbarFollowUp
+    data object UndoWorkDelete : SnackbarFollowUp
+    data class UndoWorkSalary(val payoutId: Long) : SnackbarFollowUp
     data class OpenEntry(val entry: LedgerEntry) : SnackbarFollowUp
 }
 

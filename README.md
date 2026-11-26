@@ -43,6 +43,15 @@ and no analytics or cloud backup.
   of a payment that changes the net position.
 - Archived accounts and debts are excluded from totals; their history stays in
   the record.
+- A **Work Log (DTR)** module for day-rate work: date, start/end time, optional
+  client, what you did, and the client's day rate. The app derives the hourly
+  rate from a standard 8-hour day and prorates each shift; multiple shifts per
+  day are supported. Daily and monthly earnings update automatically.
+- **Receive salary** marks unpaid shifts paid, records one receipt, and logs the
+  total as Finance income to the chosen cash/bank/e-wallet account. It can be
+  undone from the notice or the salary history.
+- **MORE** in the bottom bar opens the module menu (DTR now, future modules and
+  Settings). DTR itself is a full screen with its own month switcher and FAB.
 - Quick capture from the yellow FAB.
 - A home-screen widget with the net position and up to four custom one-tap
   buttons.
@@ -120,6 +129,33 @@ The Bills tab is the home for repeating payments that are not debts:
 - Settings → **Bills & reminders** controls the daily local notification, the
   lead time, and the reminder hour. Android 13+ asks for notification permission;
   without it, the in-app due states still work.
+
+## Work log (DTR)
+
+Open the work log from **MORE** in the bottom bar. It is a full module with its
+own month switcher, day groups, and yellow FAB; it is deliberately not a sixth
+permanent tab.
+
+- An entry stores the date, start and end time, an optional client, what you
+  did, and the client's **day rate**. Several entries can be logged for one day.
+- The day rate is prorated across the standard work day. With the default
+  8-hour day, a ₱540 day rate is ₱67.50/hour, so a 4-hour shift earns ₱270 and
+  two 4-hour shifts earn ₱540 for the day.
+- Settings → **Work log** sets the standard day (6, 8, 10, or 12 hours) for new
+  entries. Every entry keeps the standard day it was saved with, so changing the
+  setting never rewrites past pay.
+- The screen totals the selected month's earnings and hours, groups entries by
+  day, and shows the all-time unpaid amount. Overnight shifts are allowed and
+  belong to their start date.
+- **Receive salary** covers every unpaid shift up to today. Pick a cash, bank,
+  or e-wallet account; the app records one normal Finance income entry, writes a
+  salary receipt, and marks those shifts paid. The notice and the salary history
+  can undo the receipt, which also removes the income entry and unlocks the
+  shifts.
+- Paid shifts are read-only until their receipt is reversed, keeping DTR and
+  Finance in step.
+- The More sheet is the home for future Psyche modules; Settings remains
+  reachable there and from every top bar.
 
 ## One-tap widget
 
@@ -209,7 +245,9 @@ ddmlib sometimes times out waiting for the device even though the APK installs f
 4. Add categories only if you want labels on expenses.
 5. Add subscriptions or recurring bills from the Bills tab, then set the
    reminder time in Settings if you want the daily notification.
-6. Add goals or more accounts later from the Accounts tab.
+6. Open **MORE → DTR** to log your first shift. Set the standard day in
+   **Settings → Work log** if eight hours is not your normal full day.
+7. Add goals or more accounts later from the Accounts tab.
 
 No amounts are prefilled. The default Cash account starts at ₱0 and cannot be
 archived. After setup, create one-tap actions in Settings (or the Home strip),
@@ -233,6 +271,9 @@ Widget taps log immediately; the FAB remains the fallback capture path.
   Existing accounts, entries, goals, one-tap actions, and settings are preserved.
 - The version 1.5 database (schema v7) adds `recurring_payments` and
   `ledger_entries.recurringPaymentId`. Existing data is preserved.
+- The version 1.7 database (schema v9) adds `work_entries` and `work_payouts`
+  for the DTR module. Existing accounts, entries, goals, bills, one-tap actions,
+  and settings are preserved.
 
 ## Project structure
 
@@ -245,7 +286,10 @@ app/src/main/java/com/psyche/app/
 │   ├── FinanceDao.kt
 │   ├── FinanceEntities.kt
 │   ├── FinanceModels.kt
-│   └── FinanceRepository.kt
+│   ├── FinanceRepository.kt
+│   ├── WorkDao.kt
+│   ├── WorkEntities.kt
+│   └── WorkModels.kt
 ├── widget/
 │   ├── QuickActionReceiver.kt
 │   ├── QuickTransactionWidget.kt
@@ -260,8 +304,8 @@ app/src/main/java/com/psyche/app/
 │   ├── PsycheApp.kt
 │   ├── capture/
 │   ├── components/
-│   ├── screens/          (Home, Activity, Bills, Accounts, Debts)
-│   ├── sheets/           (capture, bills, debts, settings)
+│   ├── screens/          (Home, Activity, Bills, Accounts, Debts, DTR)
+│   ├── sheets/           (capture, bills, debts, settings, work)
 │   └── theme/
 └── util/
     ├── DebtMath.kt
@@ -270,7 +314,8 @@ app/src/main/java/com/psyche/app/
     ├── Money.kt
     ├── MonthMath.kt
     ├── PositionMath.kt
-    └── RecurringMath.kt
+    ├── RecurringMath.kt
+    └── WorkMath.kt
 ```
 
 The visual system is documented in [DESIGN.md](DESIGN.md); the product truth is in
@@ -301,6 +346,12 @@ classpath.
 - `FinanceRepositoryRecurringTest` covers bill creation, linked payments,
   duplicate-payment rejection, undo, skipping, schedule-preserving edits, and
   account guards.
+- `WorkMathTest` covers day-rate proration, the 8-hour standard day, partial
+  shifts, different client rates, overnight work, rounding, day/month totals,
+  unpaid work, and payout months.
+- `FinanceRepositoryWorkTest` covers shift creation, salary receipt income,
+  paid/unpaid transitions, salary undo, paid-shift locking, delete/restore, and
+  the empty-unpaid guard.
 
 ```powershell
 .\gradlew.bat testDebugUnitTest

@@ -2418,6 +2418,36 @@ fun SettingsSheet(
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(22.dp))
+        SettingsSection("WORK LOG")
+        Text(
+            text = "The standard day turns a client's day rate into an hourly rate. A 4-hour shift " +
+                "against an 8-hour day earns half the day rate. New entries use this setting; " +
+                "existing entries keep the day they were saved with.",
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.muted,
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf(6, 8, 10, 12).forEach { hours ->
+                ChoiceChip(
+                    label = "$hours h day",
+                    selected = settings.workDayMinutes == hours * 60,
+                    onClick = { viewModel.setWorkDayMinutes(hours * 60) },
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        MonoText(
+            text = "CURRENT STANDARD DAY \u00B7 ${Formats.duration(settings.workDayMinutes)}",
+            color = palette.faint,
+            style = PassType.monoMicro.copy(fontSize = 7.sp),
+        )
+        Spacer(Modifier.height(22.dp))
         SettingsSection("BILLS & REMINDERS")
         Text(
             text = "Recurring bills stay in the app. A daily local notification can remind you before a bill is due; it never posts a payment.",

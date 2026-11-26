@@ -305,6 +305,10 @@ data class FinanceSettings(
     val billReminderDays: Int = 3,
     val billReminderHour: Int = 9,
     val billReminderMinute: Int = 0,
+    /** The standard day used to derive an hourly rate for new work entries. */
+    val workDayMinutes: Int = 8 * 60,
+    /** Prefills the day rate in the next work entry. */
+    val workLastDayRateCents: Long? = null,
 ) {
     companion object {
         fun from(values: Map<String, String>): FinanceSettings = FinanceSettings(
@@ -324,6 +328,13 @@ data class FinanceSettings(
                 ?.toIntOrNull()
                 ?.coerceIn(0, 59)
                 ?: 0,
+            workDayMinutes = values[SettingsKeys.WORK_DAY_MINUTES]
+                ?.toIntOrNull()
+                ?.coerceIn(60, 24 * 60)
+                ?: 8 * 60,
+            workLastDayRateCents = values[SettingsKeys.WORK_LAST_DAY_RATE_CENTS]
+                ?.toLongOrNull()
+                ?.takeIf { it > 0 },
         )
     }
 }
@@ -336,6 +347,8 @@ object SettingsKeys {
     const val BILL_REMINDER_DAYS = "bill_reminder_days"
     const val BILL_REMINDER_HOUR = "bill_reminder_hour"
     const val BILL_REMINDER_MINUTE = "bill_reminder_minute"
+    const val WORK_DAY_MINUTES = "work_day_minutes"
+    const val WORK_LAST_DAY_RATE_CENTS = "work_last_day_rate_cents"
 }
 
 data class FinanceSnapshot(
@@ -347,6 +360,8 @@ data class FinanceSnapshot(
     val recurringPayments: List<RecurringPayment> = emptyList(),
     val debtTerms: List<DebtTerms> = emptyList(),
     val settings: FinanceSettings = FinanceSettings(),
+    val workEntries: List<WorkEntry> = emptyList(),
+    val workPayouts: List<WorkPayout> = emptyList(),
 ) {
     val activeAccounts: List<Account> get() = accounts.filterNot { it.archived }
     val activeCategories: List<Category> get() = categories.filterNot { it.archived }
