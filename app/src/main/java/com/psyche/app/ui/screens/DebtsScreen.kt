@@ -41,6 +41,7 @@ import com.psyche.app.ui.components.Stamp
 import com.psyche.app.ui.theme.LocalPsychePalette
 import com.psyche.app.ui.theme.PassType
 import com.psyche.app.util.DebtSummary
+import com.psyche.app.util.DebtMath
 import com.psyche.app.util.Formats
 import com.psyche.app.util.Installment
 import com.psyche.app.util.InstallmentStatus
@@ -64,7 +65,7 @@ fun DebtsScreen(
     val archived = state.snapshot.accounts.filter {
         it.archived && ((it.type.isLiability && !it.isCredit) || it.type.isReceivable)
     }
-    val dueSoon = state.debts
+    val dueSoon = (state.debts + state.receivables)
         .flatMap { debt ->
             debt.installments
                 .filter { it.status != InstallmentStatus.PAID && isDueWithin(it, state.today, 30) }
@@ -137,7 +138,7 @@ fun DebtsScreen(
                     SectionHeading(title = "Due soon")
                     Spacer(Modifier.height(4.dp))
                     MonoText(
-                        text = "NEXT 30 DAYS. TAP A ROW TO OPEN THE SCHEDULE.",
+                        text = "PAYMENTS OUT AND COLLECTIONS IN, NEXT 30 DAYS. TAP A ROW TO OPEN THE SCHEDULE.",
                         color = palette.faint,
                         style = PassType.monoMicro.copy(fontSize = 7.sp),
                     )
@@ -226,6 +227,7 @@ fun DebtsScreen(
                     val receivable = state.receivables[index]
                     ReceivableRow(
                         debt = receivable,
+                        today = state.today,
                         onClick = { onOpenDebt(receivable.account) },
                         onCollect = { onCollect(receivable) },
                     )
@@ -303,7 +305,11 @@ private fun DueSoonRow(
                 overflow = TextOverflow.Ellipsis,
             )
             MonoText(
-                text = "${debt.account.type.shortLabel} \u00B7 INSTALLMENT",
+                text = if (debt.isReceivable) {
+                    "COLLECTION"
+                } else {
+                    "${debt.account.type.shortLabel} \u00B7 INSTALLMENT"
+                },
                 color = palette.faint,
                 style = PassType.monoMicro.copy(fontSize = 7.sp),
             )
@@ -454,7 +460,7 @@ private fun DebtRow(
                 Spacer(Modifier.weight(1f))
                 MonoText(
                     text = debt.scheduleLabel,
-                    color = if (overdue) palette.danger else if (debt.aheadMonths > 0) palette.accentText else palette.faint,
+                    color = if (overdue) palette.danger else if (debt.aheadPayments > 0) palette.accentText else palette.faint,
                     style = PassType.monoMicro.copy(fontSize = 7.sp),
                 )
             }
@@ -463,7 +469,7 @@ private fun DebtRow(
         Row(verticalAlignment = Alignment.CenterVertically) {
             MonoText(
                 text = debt.installmentCents.takeIf { it > 0 }?.let {
-                    "${Money.formatPeso(it)} / MO"
+                    "${Money.formatPeso(it)} / ${debt.cadenceShortLabel}"
                 } ?: "NO SCHEDULE",
                 color = palette.faint,
                 style = PassType.monoMicro.copy(fontSize = 7.sp),
@@ -483,10 +489,12 @@ private fun DebtRow(
 @Composable
 private fun ReceivableRow(
     debt: DebtSummary,
+    today: LocalDate,
     onClick: () -> Unit,
     onCollect: () -> Unit,
 ) {
     val palette = LocalPsychePalette.current
+    val overdue = debt.overdue
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -513,10 +521,15 @@ private fun ReceivableRow(
                 }
                 Spacer(Modifier.height(3.dp))
                 MonoText(
-                    text = debt.terms?.counterparty?.takeIf { it.isNotBlank() }
-                        ?.let { "FROM $it" }
-                        ?: "NO COUNTERPARTY SET",
-                    color = palette.faint,
+                    text = buildString {
+                        debt.terms?.counterparty?.takeIf { it.isNotBlank() }?.let {
+                            append("FROM ")
+                            append(it.uppercase())
+                            append(" \u00B7 ")
+                        }
+                        append(debtMeta(debt, today))
+                    },
+                    color = if (overdue) palette.danger else palette.faint,
                     style = PassType.monoMicro.copy(fontSize = 7.sp),
                 )
             }
@@ -529,10 +542,35 @@ private fun ReceivableRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        if (debt.hasSchedule && debt.payoffProgress != null) {
+            Spacer(Modifier.height(7.dp))
+            ProgressTrack(
+                fraction = debt.payoffProgress,
+                color = if (overdue) palette.danger else palette.accentText,
+                track = palette.panelLine,
+                height = 4.dp,
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MonoText(
+                    text = "${(debt.payoffProgress * 100).toInt()}% COLLECTED",
+                    color = palette.faint,
+                    style = PassType.monoMicro.copy(fontSize = 7.sp),
+                )
+                Spacer(Modifier.weight(1f))
+                MonoText(
+                    text = debt.scheduleLabel,
+                    color = if (overdue) palette.danger else palette.accentText,
+                    style = PassType.monoMicro.copy(fontSize = 7.sp),
+                )
+            }
+        }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             MonoText(
-                text = "EXCLUDED FROM NET",
+                text = debt.installmentCents.takeIf { it > 0 }?.let {
+                    "${Money.formatPeso(it)} / ${debt.cadenceShortLabel}"
+                } ?: "EXCLUDED FROM NET",
                 color = palette.faint,
                 style = PassType.monoMicro.copy(fontSize = 7.sp),
             )
@@ -620,7 +658,8 @@ private fun debtMeta(debt: DebtSummary, today: LocalDate): String = buildString 
         if (terms.termMonths > 0) {
             append(" \u00B7 ")
             append(terms.termMonths)
-            append(" MO")
+            append(" \u00D7 ")
+            append(DebtMath.cadenceLabel(terms).uppercase())
         }
     }
     debt.nextDueAt?.let { due ->

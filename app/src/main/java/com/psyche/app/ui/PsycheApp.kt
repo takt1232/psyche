@@ -105,6 +105,7 @@ private sealed interface Overlay {
     data class DebtPayment(
         val accountId: Long,
         val collect: Boolean = false,
+        val installmentIndex: Int? = null,
     ) : Overlay
     data class Entry(val row: ActivityRow) : Overlay
     data object QuickActions : Overlay
@@ -602,6 +603,13 @@ fun PsycheApp(
                     onBack = { overlay = null },
                     onPay = { overlay = Overlay.DebtPayment(account.id) },
                     onCollect = { overlay = Overlay.DebtPayment(account.id, collect = true) },
+                    onPayInstallment = { installment ->
+                        overlay = Overlay.DebtPayment(
+                            accountId = account.id,
+                            collect = summary.isReceivable,
+                            installmentIndex = installment.index,
+                        )
+                    },
                     onEdit = { overlay = Overlay.DebtEditor(account.id) },
                     onArchive = {
                         scope.launch {
@@ -643,6 +651,7 @@ fun PsycheApp(
                     balances = state.accountBalances,
                     lastAccountId = state.settings.lastAccountId,
                     collect = current.collect,
+                    installmentIndex = current.installmentIndex,
                     onDismiss = { overlay = null },
                 )
             }

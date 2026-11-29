@@ -48,6 +48,7 @@ import com.psyche.app.ui.components.Stamp
 import com.psyche.app.ui.theme.LocalPsychePalette
 import com.psyche.app.ui.theme.PassType
 import com.psyche.app.util.DebtSummary
+import com.psyche.app.util.DebtMath
 import com.psyche.app.util.Formats
 import com.psyche.app.util.Installment
 import com.psyche.app.util.InstallmentStatus
@@ -59,6 +60,7 @@ fun DebtDetailScreen(
     onBack: () -> Unit,
     onPay: () -> Unit,
     onCollect: () -> Unit,
+    onPayInstallment: (Installment) -> Unit,
     onEdit: () -> Unit,
     onArchive: () -> Unit,
     onWriteOff: () -> Unit,
@@ -167,13 +169,15 @@ fun DebtDetailScreen(
                             Spacer(Modifier.height(4.dp))
                             Row {
                                 MonoText(
-                                    text = "${(summary.payoffProgress * 100).toInt()}% PAID",
+                                    text = "${(summary.payoffProgress * 100).toInt()}% " +
+                                        if (summary.isReceivable) "COLLECTED" else "PAID",
                                     color = palette.passMuted,
                                     style = PassType.monoMicro.copy(fontSize = 7.sp),
                                 )
                                 Spacer(Modifier.weight(1f))
                                 MonoText(
-                                    text = "${summary.paidCount} OF ${summary.installments.size} INSTALLMENTS",
+                                    text = "${summary.paidCount} OF ${summary.installments.size} " +
+                                        if (summary.isReceivable) "COLLECTIONS" else "INSTALLMENTS",
                                     color = palette.passMuted,
                                     style = PassType.monoMicro.copy(fontSize = 7.sp),
                                 )
@@ -227,26 +231,31 @@ fun DebtDetailScreen(
                                     valueColor = palette.onGround,
                                 )
                             }
-                            if (summary.account.type.hasSchedule) {
+                            if (summary.hasSchedule && !summary.isReceivable) {
                                 KeyValueRow(
                                     label = "METHOD",
                                     value = terms.interestMethod.label,
                                     valueColor = palette.onGround,
                                 )
-                                if (terms.termMonths > 0) {
-                                    KeyValueRow(
-                                        label = "TERM",
-                                        value = "${terms.termMonths} months",
-                                        valueColor = palette.onGround,
-                                    )
-                                }
+                            }
+                            if (terms.termMonths > 0) {
+                                KeyValueRow(
+                                    label = "PAYMENTS",
+                                    value = terms.termMonths.toString(),
+                                    valueColor = palette.onGround,
+                                )
+                                KeyValueRow(
+                                    label = "RHYTHM",
+                                    value = DebtMath.cadenceLabel(terms).uppercase(),
+                                    valueColor = palette.onGround,
+                                )
                             }
                             if (terms.originalPrincipalCents > 0) {
                                 KeyValueRow(
-                                    label = if (summary.account.type.hasSchedule) {
-                                        "FINANCED"
-                                    } else {
-                                        "ORIGINAL"
+                                    label = when {
+                                        summary.isReceivable -> "LENT"
+                                        summary.hasSchedule -> "FINANCED"
+                                        else -> "ORIGINAL"
                                     },
                                     value = Money.formatPeso(terms.originalPrincipalCents),
                                     valueColor = palette.onGround,
@@ -276,7 +285,7 @@ fun DebtDetailScreen(
                         }
                         if (summary.hasSchedule) {
                             KeyValueRow(
-                                label = "INSTALLMENT",
+                                label = if (summary.isReceivable) "COLLECTION" else "INSTALLMENT",
                                 value = Money.formatPeso(summary.installmentCents),
                                 valueColor = palette.onGround,
                             )
@@ -286,30 +295,44 @@ fun DebtDetailScreen(
                                 ?: 0L
                             val paid = (original - summary.balanceCents).coerceAtLeast(0L)
                             KeyValueRow(
-                                label = "PAID TO DATE",
+                                label = if (summary.isReceivable) {
+                                    "COLLECTED TO DATE"
+                                } else {
+                                    "PAID TO DATE"
+                                },
                                 value = Money.formatPeso(paid),
                                 valueColor = palette.onGround,
                             )
                             KeyValueRow(
-                                label = "PAYMENTS",
+                                label = if (summary.isReceivable) "COLLECTIONS" else "PAYMENTS",
                                 value = "${summary.paidCount} of ${summary.installments.size}",
                                 valueColor = palette.onGround,
                             )
-                            KeyValueRow(
-                                label = "INTEREST TO COME",
-                                value = Money.formatPeso(summary.interestToComeCents),
-                                valueColor = palette.muted,
-                            )
+                            if (!summary.isReceivable) {
+                                KeyValueRow(
+                                    label = "INTEREST TO COME",
+                                    value = Money.formatPeso(summary.interestToComeCents),
+                                    valueColor = palette.muted,
+                                )
+                            }
                             summary.nextDueAt?.let { due ->
                                 KeyValueRow(
-                                    label = "NEXT DUE",
+                                    label = if (summary.isReceivable) {
+                                        "NEXT COLLECTION"
+                                    } else {
+                                        "NEXT DUE"
+                                    },
                                     value = Formats.fullDate(due),
                                     valueColor = if (summary.overdue) palette.danger else palette.onGround,
                                 )
                             }
                             summary.projectedPayoffAt?.let { payoff ->
                                 KeyValueRow(
-                                    label = "PROJECTED PAYOFF",
+                                    label = if (summary.isReceivable) {
+                                        "LAST COLLECTION"
+                                    } else {
+                                        "PROJECTED PAYOFF"
+                                    },
                                     value = Formats.fullDate(payoff),
                                     valueColor = palette.onGround,
                                 )
@@ -334,17 +357,30 @@ fun DebtDetailScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     MonoText(
-                        text = "PAID ROWS REFLECT ACTUAL PRINCIPAL PAYMENTS. INTEREST IS CHARGED WHEN PAID.",
+                        text = if (summary.isReceivable) {
+                            "COLLECTED ROWS REFLECT ACTUAL MONEY RECEIVED. TAP A ROW TO COLLECT IT."
+                        } else {
+                            "PAID ROWS REFLECT ACTUAL PRINCIPAL PAYMENTS. TAP A ROW TO PAY IT."
+                        },
                         color = palette.faint,
                         style = PassType.monoMicro.copy(fontSize = 7.sp),
                         maxLines = 2,
                     )
                     Spacer(Modifier.height(6.dp))
-                    ScheduleHeader()
+                    ScheduleHeader(isReceivable = summary.isReceivable)
                     Hairline(color = palette.boardLine)
                 }
                 items(summary.installments.size, key = { index -> "installment-${summary.installments[index].index}" }) { index ->
-                    ScheduleRow(installment = summary.installments[index])
+                    val installment = summary.installments[index]
+                    ScheduleRow(
+                        installment = installment,
+                        isReceivable = summary.isReceivable,
+                        onClick = if (installment.status == InstallmentStatus.PAID) {
+                            null
+                        } else {
+                            { onPayInstallment(installment) }
+                        },
+                    )
                 }
             } else {
                 item {
@@ -356,10 +392,13 @@ fun DebtDetailScreen(
                         },
                         body = when {
                             summary.isReceivable ->
-                                "This is money owed to you. It stays out of the net position until it lands in an account."
+                                "This is money owed to you and it stays out of net until collected. Add an installment plan from Edit to track each collection."
 
-                            summary.balanceCents == 0L ->
+                            summary.balanceCents == 0L -> if (summary.isReceivable) {
+                                "This receivable is fully collected. The terms and collections stay in the record."
+                            } else {
                                 "This debt is paid. The terms and payments stay in the record."
+                            }
 
                             summary.account.type.hasSchedule ->
                                 "This debt has a balance but no amortization terms. Add a term and first due date from Edit to project the payoff."
@@ -409,7 +448,7 @@ fun DebtDetailScreen(
 }
 
 @Composable
-private fun ScheduleHeader() {
+private fun ScheduleHeader(isReceivable: Boolean) {
     val palette = LocalPsychePalette.current
     Row(
         modifier = Modifier
@@ -424,7 +463,7 @@ private fun ScheduleHeader() {
             modifier = Modifier.width(58.dp),
         )
         MonoText(
-            text = "PAYMENT",
+            text = if (isReceivable) "COLLECTION" else "PAYMENT",
             color = palette.faint,
             style = PassType.monoMicro.copy(fontSize = 7.sp, letterSpacing = 1.sp),
             modifier = Modifier.weight(1f),
@@ -449,6 +488,8 @@ private fun ScheduleHeader() {
 @Composable
 private fun ScheduleRow(
     installment: Installment,
+    isReceivable: Boolean,
+    onClick: (() -> Unit)?,
 ) {
     val palette = LocalPsychePalette.current
     val statusColor = when (installment.status) {
@@ -466,6 +507,13 @@ private fun ScheduleRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(
+                    if (onClick != null) {
+                        Modifier.clickable(role = Role.Button, onClick = onClick)
+                    } else {
+                        Modifier
+                    },
+                )
                 .padding(vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -477,7 +525,7 @@ private fun ScheduleRow(
                     maxLines = 1,
                 )
                 Text(
-                    text = statusLabel(installment.status),
+                    text = statusLabel(installment.status, isReceivable),
                     style = PassType.monoMicro.copy(fontSize = 6.sp),
                     color = statusColor,
                     maxLines = 1,
@@ -547,8 +595,8 @@ private fun EmptyPanelLike(title: String, body: String) {
     }
 }
 
-private fun statusLabel(status: InstallmentStatus): String = when (status) {
-    InstallmentStatus.PAID -> "PAID"
+private fun statusLabel(status: InstallmentStatus, isReceivable: Boolean): String = when (status) {
+    InstallmentStatus.PAID -> if (isReceivable) "RECEIVED" else "PAID"
     InstallmentStatus.DUE -> "DUE"
     InstallmentStatus.OVERDUE -> "LATE"
     InstallmentStatus.UPCOMING -> "PLANNED"

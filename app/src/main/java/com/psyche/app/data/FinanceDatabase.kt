@@ -21,7 +21,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WorkEntryEntity::class,
         WorkPayoutEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class FinanceDatabase : RoomDatabase() {
@@ -297,6 +297,17 @@ abstract class FinanceDatabase : RoomDatabase() {
             }
         }
 
+        private val migration9To10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE debt_terms ADD COLUMN intervalCount INTEGER NOT NULL DEFAULT 1",
+                )
+                db.execSQL(
+                    "ALTER TABLE debt_terms ADD COLUMN intervalUnit TEXT NOT NULL DEFAULT 'month'",
+                )
+            }
+        }
+
         fun build(context: Context): FinanceDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
@@ -312,6 +323,7 @@ abstract class FinanceDatabase : RoomDatabase() {
                     migration6To7,
                     migration7To8,
                     migration8To9,
+                    migration9To10,
                 )
                 .addCallback(feedDefaultAccount)
                 .build()

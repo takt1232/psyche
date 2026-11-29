@@ -248,6 +248,8 @@ class FinanceViewModel(
             interestMethod = draft.interestMethod,
             termMonths = draft.termMonths,
             firstDueAt = draft.firstDueAt,
+            intervalCount = draft.intervalCount,
+            intervalUnit = draft.intervalUnit,
             counterparty = draft.counterparty,
             origin = draft.origin,
             fundingAccountId = draft.fundingAccountId,

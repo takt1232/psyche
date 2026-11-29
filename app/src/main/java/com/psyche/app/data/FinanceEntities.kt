@@ -115,6 +115,8 @@ data class DebtTermsEntity(
     val scheduleStartAt: Long,
     val counterparty: String?,
     @ColumnInfo(defaultValue = "0") val downPaymentCents: Long = 0,
+    @ColumnInfo(defaultValue = "1") val intervalCount: Int = 1,
+    @ColumnInfo(defaultValue = "month") val intervalUnit: String = "month",
 )
 
 @Entity(tableName = "savings_goals")

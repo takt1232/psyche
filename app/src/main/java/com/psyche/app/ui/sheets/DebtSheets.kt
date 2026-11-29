@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -40,6 +41,7 @@ import com.psyche.app.data.Category
 import com.psyche.app.data.DebtOrigin
 import com.psyche.app.data.DebtTerms
 import com.psyche.app.data.InterestMethod
+import com.psyche.app.data.RecurringIntervalUnit
 import com.psyche.app.ui.DebtDraft
 import com.psyche.app.ui.FinanceViewModel
 import com.psyche.app.ui.components.ChoiceChip
@@ -60,11 +62,20 @@ import com.psyche.app.util.DebtSummary
 import com.psyche.app.util.Formats
 import com.psyche.app.util.InstallmentStatus
 import com.psyche.app.util.Money
+import com.psyche.app.util.RecurringMath
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+
+private enum class DebtCadencePreset(val label: String) {
+    DAILY("Daily"),
+    WEEKLY("Weekly"),
+    MONTHLY("Monthly"),
+    YEARLY("Yearly"),
+    CUSTOM("Custom"),
+}
 
 @Composable
 fun DebtEditorSheet(
@@ -122,8 +133,28 @@ fun DebtEditorSheet(
     }
     var methodName by rememberSaveable {
         mutableStateOf(
-            (existingTerms?.interestMethod
-                ?: if (initialType == AccountType.BNPL) InterestMethod.ZERO else InterestMethod.REDUCING).name,
+            (
+                existingTerms?.interestMethod
+                    ?: if (initialType == AccountType.BNPL || initialType.isReceivable) {
+                        InterestMethod.ZERO
+                    } else {
+                        InterestMethod.REDUCING
+                    }
+                ).name,
+        )
+    }
+    var cadenceName by rememberSaveable {
+        mutableStateOf(cadencePresetOf(existingTerms).name)
+    }
+    var customCount by rememberSaveable {
+        mutableStateOf(existingTerms?.intervalCount?.toString() ?: "2")
+    }
+    var customUnitName by rememberSaveable {
+        mutableStateOf((existingTerms?.intervalUnit ?: RecurringIntervalUnit.WEEK).name)
+    }
+    var scheduleEnabled by rememberSaveable {
+        mutableStateOf(
+            account == null && defaultReceivable || existingTerms?.hasSchedule == true,
         )
     }
     var term by rememberSaveable {
@@ -168,6 +199,21 @@ fun DebtEditorSheet(
     val type = AccountType.valueOf(typeName)
     val origin = DebtOrigin.valueOf(originName)
     val method = InterestMethod.valueOf(methodName)
+    val cadencePreset = DebtCadencePreset.valueOf(cadenceName)
+    val customUnit = RecurringIntervalUnit.valueOf(customUnitName)
+    val intervalUnit = when (cadencePreset) {
+        DebtCadencePreset.DAILY -> RecurringIntervalUnit.DAY
+        DebtCadencePreset.WEEKLY -> RecurringIntervalUnit.WEEK
+        DebtCadencePreset.MONTHLY -> RecurringIntervalUnit.MONTH
+        DebtCadencePreset.YEARLY -> RecurringIntervalUnit.YEAR
+        DebtCadencePreset.CUSTOM -> customUnit
+    }
+    val intervalCount = when (cadencePreset) {
+        DebtCadencePreset.CUSTOM -> customCount.toIntOrNull() ?: 0
+        else -> 1
+    }
+    val intervalLimits = RecurringMath.intervalLimits(intervalUnit)
+    val cadenceValid = intervalCount in intervalLimits
     val amountCents = Money.parseDebt(amount)
     val originalCents = when {
         originalPrincipal.isNotBlank() -> parseOptionalAmount(originalPrincipal)
@@ -176,10 +222,11 @@ fun DebtEditorSheet(
     }
     val rateBps = parseRate(rate)
     val termMonths = term.trim().toIntOrNull()
-    val needsSchedule = type.hasSchedule
-    val needsTerms = needsSchedule || type.isReceivable
+    val scheduleAvailable = type.hasSchedule || type.supportsSchedule
+    val scheduleOn = if (type.hasSchedule) true else scheduleEnabled
+    val needsTerms = scheduleOn || type.isReceivable || existingTerms != null
     val settled = editing && (summary?.balanceCents ?: 0L) == 0L
-    val scheduleRequired = needsSchedule && !settled
+    val scheduleRequired = scheduleOn && !settled
     val funding = liquidAccounts.firstOrNull { it.id == fundingId }
     val category = categories.firstOrNull { it.id == categoryId }
     val inProgress = origin == DebtOrigin.IN_PROGRESS
@@ -201,6 +248,8 @@ fun DebtEditorSheet(
             termMonths = termMonths,
             annualRateBps = if (method == InterestMethod.ZERO) 0 else rateBps,
             interestMethod = method,
+            intervalUnit = intervalUnit,
+            intervalCount = intervalCount.coerceAtLeast(1),
         )
     } else {
         null
@@ -213,10 +262,15 @@ fun DebtEditorSheet(
             interestMethod = method,
             termMonths = termMonths,
             firstDueAt = firstDueAt,
-            paymentsPerYear = 12,
+            paymentsPerYear = DebtMath.periodsPerYear(
+                intervalUnit,
+                intervalCount.coerceAtLeast(1),
+            ).toInt().coerceAtLeast(1),
             scheduleStartBalanceCents = financed,
             scheduleStartAt = todayMillis(),
             downPaymentCents = downCents ?: 0,
+            intervalCount = intervalCount.coerceAtLeast(1),
+            intervalUnit = intervalUnit,
         )
     } else {
         null
@@ -227,10 +281,14 @@ fun DebtEditorSheet(
         null
     }
     val nextDuePreview = if (paidCount != null && firstDueAt > 0) {
-        Instant.ofEpochMilli(firstDueAt)
-            .atZone(ZoneId.systemDefault())
-            .toLocalDate()
-            .plusMonths(paidCount.toLong())
+        RecurringMath.occurrence(
+            anchor = Instant.ofEpochMilli(firstDueAt)
+                .atZone(ZoneId.systemDefault())
+                .toLocalDate(),
+            index = paidCount,
+            unit = intervalUnit,
+            count = intervalCount.coerceAtLeast(1),
+        )
     } else {
         null
     }
@@ -238,7 +296,7 @@ fun DebtEditorSheet(
 
     val projection = if (
         !inProgress &&
-        needsSchedule &&
+        scheduleOn &&
         amountCents != null &&
         termMonths != null &&
         termMonths > 0 &&
@@ -252,6 +310,8 @@ fun DebtEditorSheet(
             method = method,
             termMonths = termMonths,
             firstDueAt = firstDueAt,
+            intervalCount = intervalCount,
+            intervalUnit = intervalUnit,
         )
     } else {
         null
@@ -259,7 +319,8 @@ fun DebtEditorSheet(
 
     val valid = if (inProgress) {
         name.isNotBlank() &&
-            needsSchedule &&
+            scheduleOn &&
+            cadenceValid &&
             monthlyCents != null &&
             termMonths != null &&
             termMonths in 1..600 &&
@@ -284,7 +345,12 @@ fun DebtEditorSheet(
         name.isNotBlank() &&
             (editing || amountCents != null) &&
             rateBps != null &&
-            (!scheduleRequired || (termMonths != null && termMonths in 1..600 && firstDueAt > 0)) &&
+            (!scheduleRequired || (
+                termMonths != null &&
+                    termMonths in 1..600 &&
+                    firstDueAt > 0 &&
+                    cadenceValid
+                )) &&
             (origin != DebtOrigin.BORROWED || funding != null) &&
             (origin != DebtOrigin.LENT || funding != null) &&
             (origin != DebtOrigin.PURCHASE || type == AccountType.BNPL)
@@ -343,6 +409,9 @@ fun DebtEditorSheet(
                         receivable = true
                         typeName = AccountType.RECEIVABLE.name
                         originName = DebtOrigin.LENT.name
+                        methodName = InterestMethod.ZERO.name
+                        rate = ""
+                        scheduleEnabled = true
                         error = null
                     },
                 )
@@ -382,11 +451,25 @@ fun DebtEditorSheet(
                                 originName = DebtOrigin.EXISTING.name
                             }
                             if (!scheduleTouched && rate.isBlank()) {
-                                methodName = if (option == AccountType.BNPL) {
+                                methodName = if (
+                                    option == AccountType.BNPL || option.isReceivable
+                                ) {
                                     InterestMethod.ZERO.name
                                 } else {
                                     InterestMethod.REDUCING.name
                                 }
+                            }
+                            if (option.isReceivable) {
+                                methodName = InterestMethod.ZERO.name
+                                rate = ""
+                                scheduleEnabled = true
+                            }
+                            if (
+                                option == AccountType.INFORMAL_DEBT &&
+                                !editing &&
+                                !scheduleTouched
+                            ) {
+                                scheduleEnabled = false
                             }
                             error = null
                         },
@@ -400,8 +483,8 @@ fun DebtEditorSheet(
                         "INSTALLMENT COVERS STORE FINANCING, BNPL, AND PHONE OR APPLIANCE PLANS."
 
                     AccountType.LOAN -> "A BANK, SALARY, CAR, OR OTHER LOAN WITH A SCHEDULE."
-                    AccountType.INFORMAL_DEBT -> "UTANG WITH A BALANCE AND OPTIONALLY A LENDER."
-                    AccountType.RECEIVABLE -> "MONEY YOU LENT THAT SHOULD COME BACK."
+                    AccountType.INFORMAL_DEBT -> "UTANG WITH A BALANCE AND AN OPTIONAL INSTALLMENT PLAN."
+                    AccountType.RECEIVABLE -> "MONEY YOU LENT. ADD AN INSTALLMENT PLAN TO TRACK EACH COLLECTION."
                     else -> ""
                 },
                 color = palette.faint,
@@ -501,13 +584,13 @@ fun DebtEditorSheet(
         Spacer(Modifier.height(12.dp))
         if (inProgress && !editing) {
             MoneyField(
-                label = "Monthly payment",
+                label = "Payment amount",
                 value = monthly,
                 onValueChange = {
                     monthly = it
                     error = null
                 },
-                supporting = "The amount you actually pay each month.",
+                supporting = "The amount you actually pay each period.",
                 error = if (monthly.isNotBlank() && monthlyCents == null) {
                     "Use a valid amount."
                 } else {
@@ -523,7 +606,7 @@ fun DebtEditorSheet(
                     error = null
                 },
                 modifier = Modifier.fillMaxWidth(),
-                supporting = "How many monthly installments you have already paid. A count, not a peso amount.",
+                supporting = "How many installments you have already paid. A count, not a peso amount.",
                 error = when {
                     paidInstallments.isBlank() -> null
                     paidCount == null -> "Enter a number."
@@ -702,7 +785,7 @@ fun DebtEditorSheet(
             }
         }
 
-        if (needsSchedule || (editing && existingTerms?.termMonths?.let { it > 0 } == true)) {
+        if (scheduleAvailable && (scheduleOn || !settled)) {
             Spacer(Modifier.height(20.dp))
             Hairline(color = palette.boardLine)
             Spacer(Modifier.height(14.dp))
@@ -711,148 +794,294 @@ fun DebtEditorSheet(
                 color = palette.faint,
                 style = PassType.monoLabel.copy(letterSpacing = 1.2.sp),
             )
-            Spacer(Modifier.height(8.dp))
-            if (!inProgress) {
-                MoneyField(
-                    label = "Original principal (optional)",
-                    value = originalPrincipal,
-                    onValueChange = { originalPrincipal = it },
-                    supporting = "Used for payoff progress. Leave blank to use the starting amount.",
-                    error = if (originalPrincipal.isNotBlank() && originalCents == null) {
-                        "Use a valid amount."
-                    } else {
-                        null
-                    },
-                )
-                Spacer(Modifier.height(10.dp))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                NumberField(
-                    label = "Annual rate %",
-                    value = rate,
-                    onValueChange = {
-                        rate = it
-                        scheduleTouched = true
-                        error = null
-                    },
-                    modifier = Modifier.weight(1f),
-                    supporting = "Leave blank for 0%.",
-                    decimal = true,
-                    error = if (rate.isNotBlank() && rateBps == null) "Invalid" else null,
-                )
-                NumberField(
-                    label = "Term (months)",
-                    value = term,
-                    onValueChange = {
-                        term = it.filter(Char::isDigit).take(3)
-                        scheduleTouched = true
-                        error = null
-                    },
-                    modifier = Modifier.weight(1f),
-                    supporting = "Total monthly installments.",
-                    error = if (term.isNotBlank() && (termMonths == null || termMonths !in 1..600)) {
-                        "1–600"
-                    } else {
-                        null
-                    },
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            MonoText(
-                text = "RATE IS ANNUAL. 1.5% PER MONTH = 18% PER YEAR.",
-                color = palette.faint,
-                style = PassType.monoMicro.copy(fontSize = 7.sp),
-            )
-            Spacer(Modifier.height(10.dp))
-            MonoText(
-                text = "INTEREST METHOD",
-                color = palette.faint,
-                style = PassType.monoLabel.copy(letterSpacing = 1.1.sp),
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                InterestMethod.entries.forEach { option ->
+            if (!type.hasSchedule && !settled) {
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ChoiceChip(
-                        label = option.label,
-                        selected = method == option,
+                        label = "No plan",
+                        selected = !scheduleOn,
                         onClick = {
-                            methodName = option.name
+                            scheduleEnabled = false
                             scheduleTouched = true
-                            if (option == InterestMethod.ZERO) rate = ""
+                            error = null
+                        },
+                    )
+                    ChoiceChip(
+                        label = "Installment plan",
+                        selected = scheduleOn,
+                        onClick = {
+                            scheduleEnabled = true
+                            scheduleTouched = true
                             error = null
                         },
                     )
                 }
+                Spacer(Modifier.height(6.dp))
+                MonoText(
+                    text = if (scheduleOn) {
+                        "TRACK EACH COLLECTION OR PAYMENT AGAINST A DUE DATE."
+                    } else {
+                        "THE BALANCE IS TRACKED WITHOUT DUE DATES OR PROGRESS."
+                    },
+                    color = palette.faint,
+                    style = PassType.monoMicro.copy(fontSize = 7.sp),
+                    maxLines = 2,
+                )
             }
-            Spacer(Modifier.height(10.dp))
-            SecondaryAction(
-                text = if (inProgress) {
-                    "First installment \u00B7 ${Formats.fullDate(firstDueAt)}"
-                } else {
-                    "First due \u00B7 ${Formats.fullDate(firstDueAt)}"
-                },
-                onClick = {
-                    val zone = ZoneId.systemDefault()
-                    val current = Instant.ofEpochMilli(firstDueAt).atZone(zone)
-                    val picker = DatePickerDialog(
-                        context,
-                        { _, year, month, day ->
-                            firstDueAt = LocalDate.of(year, month + 1, day)
-                                .atStartOfDay(zone)
-                                .toInstant()
-                                .toEpochMilli()
-                            firstDueTouched = true
+            if (scheduleOn) {
+                Spacer(Modifier.height(8.dp))
+                if (!inProgress) {
+                    MoneyField(
+                        label = if (type.isReceivable) {
+                            "Original amount (optional)"
+                        } else {
+                            "Original principal (optional)"
                         },
-                        current.year,
-                        current.monthValue - 1,
-                        current.dayOfMonth,
+                        value = originalPrincipal,
+                        onValueChange = { originalPrincipal = it },
+                        supporting = "Used for payoff progress. Leave blank to use the starting amount.",
+                        error = if (originalPrincipal.isNotBlank() && originalCents == null) {
+                            "Use a valid amount."
+                        } else {
+                            null
+                        },
                     )
-                    picker.show()
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (editing && firstDueTouched) {
-                Spacer(Modifier.height(4.dp))
-                MonoText(
-                    text = "ONLY THE DATES MOVE. THE PAID INSTALLMENTS STAY PAID.",
-                    color = palette.faint,
-                    style = PassType.monoMicro.copy(fontSize = 7.sp),
-                )
-            }
-            if (inProgress) {
-                Spacer(Modifier.height(4.dp))
-                MonoText(
-                    text = "SET THE DATE OF PAYMENT 1, EVEN IF IT IS IN THE PAST.",
-                    color = palette.faint,
-                    style = PassType.monoMicro.copy(fontSize = 7.sp),
-                )
-            }
-            if (inProgress && financed != null && remaining != null) {
+                    Spacer(Modifier.height(10.dp))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!type.isReceivable) {
+                        NumberField(
+                            label = "Annual rate %",
+                            value = rate,
+                            onValueChange = {
+                                rate = it
+                                scheduleTouched = true
+                                error = null
+                            },
+                            modifier = Modifier.weight(1f),
+                            supporting = "Leave blank for 0%.",
+                            decimal = true,
+                            error = if (rate.isNotBlank() && rateBps == null) "Invalid" else null,
+                        )
+                    }
+                    NumberField(
+                        label = "Payments",
+                        value = term,
+                        onValueChange = {
+                            term = it.filter(Char::isDigit).take(3)
+                            scheduleTouched = true
+                            error = null
+                        },
+                        modifier = Modifier.weight(1f),
+                        supporting = "Number of installments.",
+                        error = if (term.isNotBlank() && (termMonths == null || termMonths !in 1..600)) {
+                            "1–600"
+                        } else {
+                            null
+                        },
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
-                InstallmentPlanCard(
-                    financedCents = financed,
-                    paidCents = (financed - remaining).coerceAtLeast(0),
-                    remainingCents = remaining,
-                    nextDue = nextDuePreview,
-                    downPaymentCents = downCents ?: 0,
-                    purchaseTotalCents = purchaseTotal,
-                    paidCount = paidCount ?: 0,
-                    termMonths = termMonths ?: 0,
+                MonoText(
+                    text = "PAYMENT RHYTHM",
+                    color = palette.faint,
+                    style = PassType.monoLabel.copy(letterSpacing = 1.1.sp),
                 )
-            }
-            if (projection != null && (!editing || scheduleTouched || firstDueTouched)) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    DebtCadencePreset.entries.forEach { option ->
+                        ChoiceChip(
+                            label = option.label,
+                            selected = cadencePreset == option,
+                            onClick = {
+                                cadenceName = option.name
+                                scheduleTouched = true
+                                error = null
+                            },
+                        )
+                    }
+                }
+                if (cadencePreset == DebtCadencePreset.CUSTOM) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = palette.boardRow,
+                        border = BorderStroke(1.dp, palette.boardLine),
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            MonoText(
+                                text = "CUSTOM INTERVAL",
+                                color = palette.accentText,
+                                style = PassType.monoLabel.copy(fontSize = 8.sp, letterSpacing = 1.1.sp),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "EVERY",
+                                    style = PassType.monoLabel.copy(fontSize = 9.sp),
+                                    color = palette.muted,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                OutlinedTextField(
+                                    value = customCount,
+                                    onValueChange = { value ->
+                                        customCount = value.filter { it.isDigit() }.take(3)
+                                        scheduleTouched = true
+                                        error = null
+                                    },
+                                    modifier = Modifier.width(84.dp),
+                                    singleLine = true,
+                                    textStyle = PassType.monoData,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Number,
+                                    ),
+                                    colors = debtFieldColors(),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                MonoText(
+                                    text = "\u00D7",
+                                    color = palette.faint,
+                                    style = PassType.monoData,
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                RecurringIntervalUnit.entries.forEach { option ->
+                                    ChoiceChip(
+                                        label = option.label,
+                                        selected = option == intervalUnit,
+                                        onClick = {
+                                            customUnitName = option.name
+                                            scheduleTouched = true
+                                            error = null
+                                        },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            MonoText(
+                                text = "ALLOWED ${intervalLimits.first}\u2013${intervalLimits.last} " +
+                                    intervalUnit.label.uppercase(),
+                                color = if (cadenceValid) palette.faint else palette.danger,
+                                style = PassType.monoMicro.copy(fontSize = 7.sp),
+                            )
+                        }
+                    }
+                }
+                if (!type.isReceivable) {
+                    Spacer(Modifier.height(10.dp))
+                    MonoText(
+                        text = "RATE IS ANNUAL. IT IS SPLIT ACROSS THE CHOSEN RHYTHM.",
+                        color = palette.faint,
+                        style = PassType.monoMicro.copy(fontSize = 7.sp),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    MonoText(
+                        text = "INTEREST METHOD",
+                        color = palette.faint,
+                        style = PassType.monoLabel.copy(letterSpacing = 1.1.sp),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        InterestMethod.entries.forEach { option ->
+                            ChoiceChip(
+                                label = option.label,
+                                selected = method == option,
+                                onClick = {
+                                    methodName = option.name
+                                    scheduleTouched = true
+                                    if (option == InterestMethod.ZERO) rate = ""
+                                    error = null
+                                },
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
-                ProjectionCard(
-                    installmentCents = projection.installmentCents,
-                    interestCents = projection.interestToComeCents,
-                    payoffAt = projection.projectedPayoffAt,
-                    method = method,
+                SecondaryAction(
+                    text = if (inProgress) {
+                        "First installment \u00B7 ${Formats.fullDate(firstDueAt)}"
+                    } else {
+                        "First due \u00B7 ${Formats.fullDate(firstDueAt)}"
+                    },
+                    onClick = {
+                        val zone = ZoneId.systemDefault()
+                        val current = Instant.ofEpochMilli(firstDueAt).atZone(zone)
+                        val picker = DatePickerDialog(
+                            context,
+                            { _, year, month, day ->
+                                firstDueAt = LocalDate.of(year, month + 1, day)
+                                    .atStartOfDay(zone)
+                                    .toInstant()
+                                    .toEpochMilli()
+                                firstDueTouched = true
+                            },
+                            current.year,
+                            current.monthValue - 1,
+                            current.dayOfMonth,
+                        )
+                        picker.show()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
                 )
+                if (editing && firstDueTouched) {
+                    Spacer(Modifier.height(4.dp))
+                    MonoText(
+                        text = "ONLY THE DATES MOVE. THE PAID INSTALLMENTS STAY PAID.",
+                        color = palette.faint,
+                        style = PassType.monoMicro.copy(fontSize = 7.sp),
+                    )
+                }
+                if (inProgress) {
+                    Spacer(Modifier.height(4.dp))
+                    MonoText(
+                        text = "SET THE DATE OF PAYMENT 1, EVEN IF IT IS IN THE PAST.",
+                        color = palette.faint,
+                        style = PassType.monoMicro.copy(fontSize = 7.sp),
+                    )
+                }
+                if (inProgress && financed != null && remaining != null) {
+                    Spacer(Modifier.height(10.dp))
+                    InstallmentPlanCard(
+                        financedCents = financed,
+                        paidCents = (financed - remaining).coerceAtLeast(0),
+                        remainingCents = remaining,
+                        nextDue = nextDuePreview,
+                        downPaymentCents = downCents ?: 0,
+                        purchaseTotalCents = purchaseTotal,
+                        paidCount = paidCount ?: 0,
+                        termMonths = termMonths ?: 0,
+                    )
+                }
+                if (projection != null && (!editing || scheduleTouched || firstDueTouched)) {
+                    Spacer(Modifier.height(10.dp))
+                    ProjectionCard(
+                        installmentCents = projection.installmentCents,
+                        interestCents = projection.interestToComeCents,
+                        payoffAt = projection.projectedPayoffAt,
+                        method = method,
+                        cadenceLabel = DebtMath.cadenceLabel(
+                            intervalUnit,
+                            intervalCount.coerceAtLeast(1),
+                        ),
+                    )
+                }
             }
         }
 
@@ -903,7 +1132,11 @@ fun DebtEditorSheet(
                     return@PrimaryAction
                 }
                 if (scheduleRequired && (termMonths == null || termMonths !in 1..600)) {
-                    error = "Enter a term between 1 and 600 months."
+                    error = "Enter between 1 and 600 payments."
+                    return@PrimaryAction
+                }
+                if (scheduleRequired && !cadenceValid) {
+                    error = "Check the repeat interval."
                     return@PrimaryAction
                 }
                 if (scheduleRequired && rateBps == null) {
@@ -912,7 +1145,7 @@ fun DebtEditorSheet(
                 }
                 if (inProgress) {
                     if (monthlyCents == null) {
-                        error = "Enter the monthly payment."
+                        error = "Enter the payment amount."
                         return@PrimaryAction
                     }
                     if (paidCount == null || termMonths == null || paidCount !in 0 until termMonths) {
@@ -924,7 +1157,7 @@ fun DebtEditorSheet(
                         return@PrimaryAction
                     }
                     if (financed == null || remaining == null || remaining <= 0L) {
-                        error = "Check the monthly payment and term."
+                        error = "Check the payment amount and number of payments."
                         return@PrimaryAction
                     }
                 }
@@ -953,15 +1186,40 @@ fun DebtEditorSheet(
                                     ?: existingTerms?.originalPrincipalCents
                                     ?: summary?.balanceCents
                                     ?: 0L,
-                                annualRateBps = if (method == InterestMethod.ZERO) 0 else rateBps ?: 0,
-                                interestMethod = method,
-                                termMonths = if (type.hasSchedule) termMonths ?: 0 else 0,
-                                firstDueAt = firstDueAt,
-                                paymentsPerYear = 12,
+                                annualRateBps = if (
+                                    scheduleOn &&
+                                    !type.isReceivable &&
+                                    method != InterestMethod.ZERO
+                                ) {
+                                    rateBps ?: 0
+                                } else {
+                                    0
+                                },
+                                interestMethod = if (scheduleOn && !type.isReceivable) {
+                                    method
+                                } else {
+                                    InterestMethod.ZERO
+                                },
+                                termMonths = if (scheduleOn) termMonths ?: 0 else 0,
+                                firstDueAt = if (scheduleOn) firstDueAt else 0,
+                                paymentsPerYear = DebtMath.periodsPerYear(
+                                    intervalUnit,
+                                    intervalCount.coerceAtLeast(1),
+                                ).toInt().coerceAtLeast(1),
                                 scheduleStartBalanceCents = summary?.balanceCents ?: 0L,
                                 scheduleStartAt = System.currentTimeMillis(),
                                 counterparty = counterparty.trim().ifBlank { null },
                                 downPaymentCents = existingTerms?.downPaymentCents ?: 0,
+                                intervalCount = if (scheduleOn) {
+                                    intervalCount.coerceAtLeast(1)
+                                } else {
+                                    1
+                                },
+                                intervalUnit = if (scheduleOn) {
+                                    intervalUnit
+                                } else {
+                                    RecurringIntervalUnit.MONTH
+                                },
                             )
 
                             else -> null
@@ -988,10 +1246,28 @@ fun DebtEditorSheet(
                                     0L
                                 },
                                 downPaymentCents = if (inProgress) downCents ?: 0L else 0L,
-                                annualRateBps = if (method == InterestMethod.ZERO) 0 else rateBps ?: 0,
-                                interestMethod = method,
-                                termMonths = if (type.hasSchedule) termMonths ?: 0 else 0,
-                                firstDueAt = firstDueAt,
+                                annualRateBps = if (
+                                    scheduleOn &&
+                                    !type.isReceivable &&
+                                    method != InterestMethod.ZERO
+                                ) {
+                                    rateBps ?: 0
+                                } else {
+                                    0
+                                },
+                                interestMethod = if (scheduleOn && !type.isReceivable) {
+                                    method
+                                } else {
+                                    InterestMethod.ZERO
+                                },
+                                termMonths = if (scheduleOn) termMonths ?: 0 else 0,
+                                firstDueAt = if (scheduleOn) firstDueAt else 0,
+                                intervalCount = if (scheduleOn) intervalCount.coerceAtLeast(1) else 1,
+                                intervalUnit = if (scheduleOn) {
+                                    intervalUnit
+                                } else {
+                                    RecurringIntervalUnit.MONTH
+                                },
                                 counterparty = counterparty.trim().ifBlank { null },
                                 origin = origin,
                                 fundingAccountId = funding?.id,
@@ -1028,25 +1304,37 @@ fun DebtPaymentSheet(
     balances: List<AccountBalance>,
     lastAccountId: Long?,
     collect: Boolean = false,
+    installmentIndex: Int? = null,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalPsychePalette.current
     val scope = rememberCoroutineScope()
-    val next = summary.installments.firstOrNull {
-        it.status == InstallmentStatus.DUE ||
-            it.status == InstallmentStatus.OVERDUE ||
-            it.status == InstallmentStatus.UPCOMING
-    }
-    var total by rememberSaveable {
+    val next = summary.installments.firstOrNull { it.index == installmentIndex }
+        ?: summary.installments.firstOrNull {
+            it.status == InstallmentStatus.DUE ||
+                it.status == InstallmentStatus.OVERDUE ||
+                it.status == InstallmentStatus.UPCOMING
+        }
+    var total by rememberSaveable(installmentIndex, summary.account.id) {
         mutableStateOf(
             when {
-                collect -> summary.balanceCents.takeIf { it > 0 }?.let { Money.inputValue(it) } ?: ""
-                next != null -> Money.inputValue(next.paymentCents)
+                collect && installmentIndex == null ->
+                    summary.balanceCents.takeIf { it > 0 }?.let { Money.inputValue(it) } ?: ""
+
+                next != null -> {
+                    val prefilled = if (collect) {
+                        next.paymentCents.coerceAtMost(summary.balanceCents)
+                    } else {
+                        next.paymentCents
+                    }
+                    Money.inputValue(prefilled)
+                }
+
                 else -> ""
             },
         )
     }
-    var interest by rememberSaveable {
+    var interest by rememberSaveable(installmentIndex, summary.account.id) {
         mutableStateOf(next?.interestCents?.takeIf { it > 0 }?.let { Money.inputValue(it) } ?: "")
     }
     var accountId by rememberSaveable {
@@ -1064,7 +1352,11 @@ fun DebtPaymentSheet(
     val interestCents = parseOptionalAmount(interest)
     val principalCents = totalCents?.let { (it - (interestCents ?: 0L)).coerceAtLeast(0L) }
     val account = liquidAccounts.firstOrNull { it.id == accountId }
-    val available = balances.firstOrNull { it.account.id == accountId }?.availableToMoveCents ?: 0L
+    val available = if (collect) {
+        balances.firstOrNull { it.account.id == summary.account.id }?.availableToMoveCents ?: 0L
+    } else {
+        balances.firstOrNull { it.account.id == accountId }?.availableToMoveCents ?: 0L
+    }
     val amountError = when {
         error != null -> error
         total.isNotBlank() && totalCents == null -> "Use a valid amount."
@@ -1076,7 +1368,11 @@ fun DebtPaymentSheet(
             "Only ${Money.formatPeso(summary.balanceCents)} is outstanding."
 
         totalCents != null && account != null && totalCents > available ->
-            "Only ${Money.formatPeso(available)} is available in ${account.name}."
+            if (collect) {
+                "Only ${Money.formatPeso(available)} is still uncollected on ${summary.account.name}."
+            } else {
+                "Only ${Money.formatPeso(available)} is available in ${account.name}."
+            }
 
         else -> null
     }
@@ -1120,7 +1416,7 @@ fun DebtPaymentSheet(
                     color = if (collect) palette.accentText else palette.danger,
                     style = PassType.monoDataSmall,
                 )
-                if (!collect && next != null) {
+                if (next != null) {
                     Spacer(Modifier.height(8.dp))
                     ProgressTrack(
                         fraction = if (summary.installments.isEmpty()) 0f else {
@@ -1132,9 +1428,17 @@ fun DebtPaymentSheet(
                     )
                     Spacer(Modifier.height(4.dp))
                     MonoText(
-                        text = "NEXT ${Formats.shortDate(next.dueAt)} \u00B7 " +
-                            "PRINCIPAL ${Money.formatPeso(next.principalCents)} \u00B7 " +
-                            "INTEREST ${Money.formatPeso(next.interestCents)}",
+                        text = buildString {
+                            append("PERIOD ")
+                            append(Formats.shortDate(next.dueAt))
+                            append(" \u00B7 ")
+                            append(if (collect) "COLLECT " else "PRINCIPAL ")
+                            append(Money.formatPeso(next.principalCents))
+                            if (!collect) {
+                                append(" \u00B7 INTEREST ")
+                                append(Money.formatPeso(next.interestCents))
+                            }
+                        },
                         color = palette.faint,
                         style = PassType.monoMicro.copy(fontSize = 7.sp),
                     )
@@ -1259,7 +1563,11 @@ fun DebtPaymentSheet(
                     return@PrimaryAction
                 }
                 if (cents > available) {
-                    error = "Only ${Money.formatPeso(available)} is available in ${account.name}."
+                    error = if (collect) {
+                        "Only ${Money.formatPeso(available)} is still uncollected."
+                    } else {
+                        "Only ${Money.formatPeso(available)} is available in ${account.name}."
+                    }
                     return@PrimaryAction
                 }
                 saving = true
@@ -1428,6 +1736,7 @@ private fun ProjectionCard(
     interestCents: Long,
     payoffAt: Long?,
     method: InterestMethod,
+    cadenceLabel: String,
 ) {
     val palette = LocalPsychePalette.current
     Surface(
@@ -1466,6 +1775,8 @@ private fun ProjectionCard(
             Spacer(Modifier.height(6.dp))
             MonoText(
                 text = buildString {
+                    append(cadenceLabel.uppercase())
+                    append(" \u00B7 ")
                     append(method.label.uppercase())
                     payoffAt?.let {
                         append(" \u00B7 PAYOFF ")
@@ -1579,6 +1890,8 @@ private fun projectionFor(
     method: InterestMethod,
     termMonths: Int,
     firstDueAt: Long,
+    intervalCount: Int,
+    intervalUnit: RecurringIntervalUnit,
 ): DebtSummary {
     val account = Account(
         id = -1,
@@ -1599,12 +1912,28 @@ private fun projectionFor(
             interestMethod = method,
             termMonths = termMonths,
             firstDueAt = firstDueAt,
-            paymentsPerYear = 12,
+            paymentsPerYear = DebtMath.periodsPerYear(
+                intervalUnit,
+                intervalCount.coerceAtLeast(1),
+            ).toInt().coerceAtLeast(1),
             scheduleStartBalanceCents = amountCents,
             scheduleStartAt = todayMillis(),
+            intervalCount = intervalCount.coerceAtLeast(1),
+            intervalUnit = intervalUnit,
         ),
         entries = emptyList(),
     )
+}
+
+private fun cadencePresetOf(terms: DebtTerms?): DebtCadencePreset {
+    if (terms == null) return DebtCadencePreset.MONTHLY
+    return when {
+        terms.intervalCount > 1 -> DebtCadencePreset.CUSTOM
+        terms.intervalUnit == RecurringIntervalUnit.DAY -> DebtCadencePreset.DAILY
+        terms.intervalUnit == RecurringIntervalUnit.WEEK -> DebtCadencePreset.WEEKLY
+        terms.intervalUnit == RecurringIntervalUnit.MONTH -> DebtCadencePreset.MONTHLY
+        else -> DebtCadencePreset.YEARLY
+    }
 }
 
 private fun parseRate(input: String): Int? {

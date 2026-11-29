@@ -144,7 +144,10 @@ object FinanceStateBuilder {
                 ),
             receivables = debtSummaries
                 .filter { it.isReceivable }
-                .sortedBy { it.account.name.lowercase() },
+                .sortedWith(
+                    compareBy<DebtSummary> { it.nextDueAt ?: Long.MAX_VALUE }
+                        .thenBy { it.account.name.lowercase() },
+                ),
             bills = bills,
             dueSoonBills = dueSoonBills,
             billsDue7Cents = dueSoonBills.sumOf { it.payment.amountCents },
@@ -217,6 +220,8 @@ data class DebtDraft(
     val interestMethod: InterestMethod,
     val termMonths: Int,
     val firstDueAt: Long,
+    val intervalCount: Int = 1,
+    val intervalUnit: RecurringIntervalUnit = RecurringIntervalUnit.MONTH,
     val counterparty: String?,
     val origin: DebtOrigin,
     val fundingAccountId: Long?,

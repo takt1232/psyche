@@ -5,6 +5,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.flow.flowOf
@@ -107,6 +108,63 @@ class FinanceRepositoryDebtTest {
         assertThat(error).isInstanceOf(IllegalArgumentException::class.java)
         assertThat(error).hasMessageThat().contains("outstanding")
         coVerify(exactly = 0) { dao.insertLightingEntry(any()) }
+    }
+
+    @Test
+    fun `a receivable schedule stores its cadence without interest`() = runTest {
+        val saved = slot<DebtTermsEntity>()
+        val repo = repository()
+        coEvery { dao.upsertDebtTerms(capture(saved)) } returns Unit
+
+        repo.addDebt(
+            name = "Friend loan",
+            type = AccountType.RECEIVABLE,
+            amountCents = 100_000,
+            originalPrincipalCents = 100_000,
+            annualRateBps = 0,
+            interestMethod = InterestMethod.ZERO,
+            termMonths = 10,
+            firstDueAt = 1_000L,
+            intervalCount = 1,
+            intervalUnit = RecurringIntervalUnit.WEEK,
+            counterparty = "Ana",
+            origin = DebtOrigin.EXISTING,
+            fundingAccountId = null,
+            categoryId = null,
+        )
+
+        assertThat(saved.captured.termMonths).isEqualTo(10)
+        assertThat(saved.captured.intervalUnit).isEqualTo("week")
+        assertThat(saved.captured.intervalCount).isEqualTo(1)
+        assertThat(saved.captured.annualRateBps).isEqualTo(0)
+        assertThat(saved.captured.interestMethod).isEqualTo("zero")
+        assertThat(saved.captured.firstDueAt).isEqualTo(1_000L)
+    }
+
+    @Test
+    fun `an invalid repeat interval is rejected`() = runTest {
+        val error = runCatching {
+            repository().addDebt(
+                name = "Friend loan",
+                type = AccountType.RECEIVABLE,
+                amountCents = 100_000,
+                originalPrincipalCents = 100_000,
+                annualRateBps = 0,
+                interestMethod = InterestMethod.ZERO,
+                termMonths = 10,
+                firstDueAt = 1_000L,
+                intervalCount = 0,
+                intervalUnit = RecurringIntervalUnit.WEEK,
+                counterparty = null,
+                origin = DebtOrigin.EXISTING,
+                fundingAccountId = null,
+                categoryId = null,
+            )
+        }.exceptionOrNull()
+
+        assertThat(error).isInstanceOf(IllegalArgumentException::class.java)
+        assertThat(error).hasMessageThat().contains("repeat interval")
+        coVerify(exactly = 0) { dao.upsertDebtTerms(any()) }
     }
 
     @Test

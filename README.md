@@ -75,18 +75,20 @@ The Debts tab is the home for obligations that are not revolving cards:
   balance, rate, term, and first due date.
 - **Installments** (BNPL, Home Credit, phone/appliance plans) with a purchase
   amount, term, and zero or stated interest.
-- **Informal utang** with a balance and optional counterparty.
-- **Owed to you** — money you lent. It is tracked but not counted in net.
+- **Informal utang** with a balance and optional counterparty or installment
+  plan.
+- **Owed to you** — money you lent. It is tracked but not counted in net, and
+  it can carry an optional collection schedule.
 
 Cards stay managed in Accounts, with a read-only summary row in Debts so the
 total reconciles. A debt can be entered as an **already paying** plan, an
 existing balance, a new purchase, or borrowed cash.
 
 The **Already paying it** path is for a plan that started before you tracked it.
-Enter the monthly payment, term, first due date, payments already made, and
-optional downpayment. The app computes the financed amount, the remaining
-balance, and the next due date. For example, a phone at ₱2,357/month for 18
-months with 11 payments made and a ₱10,000 downpayment becomes:
+Enter the payment amount, number of payments, rhythm, first due date, payments
+already made, and optional downpayment. The app computes the financed amount, the
+remaining balance, and the next due date. For example, a phone at ₱2,357/month for
+18 months with 11 payments made and a ₱10,000 downpayment becomes:
 
 ```
 FINANCED    ₱42,426
@@ -100,6 +102,12 @@ No past payments are posted again; the current balance and the plan terms carry
 the history. If the plan is already tracked as a credit account (for example
 Home Credit), select it under **Already tracked as** and the app converts that
 account instead of creating a second debt.
+
+Every schedule can use **Daily**, **Weekly**, **Monthly**, **Yearly**, or a
+**Custom** interval measured in days, weeks, months, or years, matching the Bills
+cadence picker. Interest is split by the chosen rhythm rather than assumed to be
+monthly. Receivables use the same cadence for collections, and each unpaid row
+can be tapped to open Collect with that period's amount filled in.
 
 The schedule is a projection from the terms and actual payments. Only principal
 is a liability. Interest is recorded when paid and lowers net; the schedule's
@@ -240,8 +248,8 @@ ddmlib sometimes times out waiting for the device even though the APK installs f
    you hold.
 2. Optionally add a credit account and enter its current outstanding balance.
 3. Add any loan, installment, or informal utang from the Debts tab. For a plan
-   already in progress, use **Already paying it** and enter the monthly payment,
-   term, payments made, and downpayment.
+   already in progress, use **Already paying it** and enter the payment amount,
+   number of payments, rhythm, payments made, and downpayment.
 4. Add categories only if you want labels on expenses.
 5. Add subscriptions or recurring bills from the Bills tab, then set the
    reminder time in Settings if you want the daily notification.
@@ -331,9 +339,10 @@ classpath.
   payments, receivables, goal contributions, negative net, and archived-account
   exclusion.
 - `LedgerMathTest` covers the running net in the activity board.
-- `DebtMathTest` covers zero-interest, reducing-balance, and add-on schedules,
-  interest projections, paid installments, due windows, overdue states, and an
-  in-progress installment with 11 of 18 payments made.
+- `DebtMathTest` covers zero-interest, reducing-balance, add-on, weekly, and
+  custom-cadence schedules, interest projections, paid installments, receivable
+  collections, due windows, overdue states, and an in-progress installment with
+  11 of 18 payments made.
 - `MonthMathTest` covers interest counting as spending while principal stays
   net-neutral.
 - `MoneyTest` covers the everyday entry cap and the larger debt-principal cap.

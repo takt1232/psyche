@@ -14,7 +14,10 @@ enum class AccountType(
     val isReceivable: Boolean = false,
     val canFundTransfers: Boolean = false,
     val requiresLimit: Boolean = false,
+    /** A plan is required when this is set. */
     val hasSchedule: Boolean = false,
+    /** A plan can be attached, but is optional for informal debt and receivables. */
+    val supportsSchedule: Boolean = false,
 ) {
     CASH("cash", "Cash", "CASH", isLiquid = true, canFundTransfers = true),
     DEBIT_EWALLET("debit", "Debit / e-wallet", "DEBIT", isLiquid = true, canFundTransfers = true),
@@ -31,6 +34,7 @@ enum class AccountType(
         shortLabel = "LOAN",
         isLiability = true,
         hasSchedule = true,
+        supportsSchedule = true,
     ),
     BNPL(
         storage = "bnpl",
@@ -38,12 +42,14 @@ enum class AccountType(
         shortLabel = "INSTALLMENT",
         isLiability = true,
         hasSchedule = true,
+        supportsSchedule = true,
     ),
     INFORMAL_DEBT(
         storage = "utang",
         label = "Informal debt",
         shortLabel = "UTANG",
         isLiability = true,
+        supportsSchedule = true,
     ),
     RECEIVABLE(
         storage = "receivable",
@@ -51,6 +57,7 @@ enum class AccountType(
         shortLabel = "TO COLLECT",
         isReceivable = true,
         canFundTransfers = true,
+        supportsSchedule = true,
     );
 
     companion object {
@@ -192,6 +199,9 @@ data class DebtTerms(
     val scheduleStartAt: Long,
     val counterparty: String? = null,
     val downPaymentCents: Long = 0,
+    /** Number of periods between installments; used with [intervalUnit]. */
+    val intervalCount: Int = 1,
+    val intervalUnit: RecurringIntervalUnit = RecurringIntervalUnit.MONTH,
 ) {
     val hasSchedule: Boolean get() = termMonths > 0 && firstDueAt > 0 && scheduleStartBalanceCents > 0
 }
@@ -451,6 +461,8 @@ fun DebtTermsEntity.toDomain() = DebtTerms(
     scheduleStartAt = scheduleStartAt,
     counterparty = counterparty,
     downPaymentCents = downPaymentCents,
+    intervalCount = intervalCount,
+    intervalUnit = RecurringIntervalUnit.fromStorage(intervalUnit),
 )
 
 fun DebtTerms.toEntity() = DebtTermsEntity(
@@ -465,6 +477,8 @@ fun DebtTerms.toEntity() = DebtTermsEntity(
     scheduleStartAt = scheduleStartAt,
     counterparty = counterparty,
     downPaymentCents = downPaymentCents,
+    intervalCount = intervalCount,
+    intervalUnit = intervalUnit.storage,
 )
 
 fun GoalEntity.toDomain() = SavingsGoal(

@@ -3,6 +3,7 @@ package com.psyche.app.data
 import androidx.room.RoomDatabase
 import androidx.room.withTransaction
 import com.psyche.app.util.AccountBalance
+import com.psyche.app.util.DebtMath
 import com.psyche.app.util.LedgerMath
 import com.psyche.app.util.LedgerRules
 import com.psyche.app.util.Money
@@ -406,6 +407,8 @@ class FinanceRepository(
         interestMethod: InterestMethod,
         termMonths: Int,
         firstDueAt: Long,
+        intervalCount: Int = 1,
+        intervalUnit: RecurringIntervalUnit = RecurringIntervalUnit.MONTH,
         counterparty: String?,
         origin: DebtOrigin,
         fundingAccountId: Long?,
@@ -432,9 +435,16 @@ class FinanceRepository(
             "Enter a downpayment up to \u20B1999,999,999.99."
         }
         require(annualRateBps in 0..100_000) { "Enter a valid annual rate." }
-        if (type.hasSchedule) {
-            require(termMonths in 1..600) { "Enter a term between 1 and 600 months." }
+        val scheduled = termMonths > 0
+        if (scheduled) {
+            require(termMonths in 1..600) { "Enter between 1 and 600 payments." }
             require(firstDueAt > 0) { "Choose the first due date." }
+            require(intervalCount in RecurringMath.intervalLimits(intervalUnit)) {
+                "Enter a valid repeat interval."
+            }
+        }
+        if (type.hasSchedule) {
+            require(scheduled) { "Enter the number of payments." }
         }
         require(occurredAt > 0) { "Choose a valid date." }
         when (origin) {
@@ -553,27 +563,33 @@ class FinanceRepository(
             )
         }
         if (type.isLiability || type.isReceivable) {
+            val withInterest = scheduled && !type.isReceivable
             dao.upsertDebtTerms(
                 DebtTermsEntity(
                     accountId = accountId,
                     originalPrincipalCents = originalPrincipalCents.takeIf { it > 0 } ?: scheduleStart,
-                    annualRateBps = if (type.hasSchedule && interestMethod != InterestMethod.ZERO) {
+                    annualRateBps = if (withInterest && interestMethod != InterestMethod.ZERO) {
                         annualRateBps
                     } else {
                         0
                     },
-                    interestMethod = if (type.hasSchedule) {
+                    interestMethod = if (withInterest) {
                         interestMethod.storage
                     } else {
                         InterestMethod.ZERO.storage
                     },
-                    termMonths = if (type.hasSchedule) termMonths else 0,
-                    firstDueAt = if (type.hasSchedule && firstDueAt > 0) firstDueAt else 0,
-                    paymentsPerYear = 12,
+                    termMonths = if (scheduled) termMonths else 0,
+                    firstDueAt = if (scheduled) firstDueAt else 0,
+                    paymentsPerYear = DebtMath.periodsPerYear(
+                        intervalUnit,
+                        intervalCount.coerceAtLeast(1),
+                    ).toInt().coerceAtLeast(1),
                     scheduleStartBalanceCents = scheduleStart,
                     scheduleStartAt = occurredAt,
                     counterparty = counterparty?.trim()?.takeIf { it.isNotBlank() },
                     downPaymentCents = downPaymentCents,
+                    intervalCount = if (scheduled) intervalCount else 1,
+                    intervalUnit = if (scheduled) intervalUnit.storage else RecurringIntervalUnit.MONTH.storage,
                 ),
             )
         }
@@ -672,19 +688,39 @@ class FinanceRepository(
                 ).toEntity(),
             )
             if (terms != null) {
-                require(terms.termMonths in 0..600) { "Enter a term between 0 and 600 months." }
+                require(terms.termMonths in 0..600) { "Enter between 0 and 600 payments." }
                 require(terms.annualRateBps in 0..100_000) { "Enter a valid annual rate." }
                 require(terms.downPaymentCents >= 0) { "Enter a valid downpayment." }
+                require(terms.intervalCount in RecurringMath.intervalLimits(terms.intervalUnit)) {
+                    "Enter a valid repeat interval."
+                }
                 require(terms.originalPrincipalCents >= outstanding) {
                     "The original principal cannot be below the current balance."
                 }
-                if (terms.termMonths > 0 && outstanding > 0) {
-                    require(terms.scheduleStartBalanceCents >= outstanding) {
-                        "The schedule amount cannot be below the current balance."
-                    }
+                if (terms.termMonths > 0) {
                     require(terms.firstDueAt > 0) { "Choose the first due date." }
+                    if (outstanding > 0) {
+                        require(terms.scheduleStartBalanceCents >= outstanding) {
+                            "The schedule amount cannot be below the current balance."
+                        }
+                    }
                 }
-                dao.upsertDebtTerms(terms.copy(accountId = account.id).toEntity())
+                val normalized = if (terms.termMonths == 0) {
+                    terms.copy(
+                        firstDueAt = 0,
+                        intervalCount = 1,
+                        intervalUnit = RecurringIntervalUnit.MONTH,
+                    )
+                } else if (account.type.isReceivable) {
+                    terms.copy(
+                        accountId = account.id,
+                        annualRateBps = 0,
+                        interestMethod = InterestMethod.ZERO,
+                    )
+                } else {
+                    terms.copy(accountId = account.id)
+                }
+                dao.upsertDebtTerms(normalized.toEntity())
             }
         }
     }

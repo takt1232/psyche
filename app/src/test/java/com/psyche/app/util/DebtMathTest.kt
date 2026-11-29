@@ -6,6 +6,7 @@ import com.psyche.app.data.AccountType
 import com.psyche.app.data.DebtTerms
 import com.psyche.app.data.InterestMethod
 import com.psyche.app.data.LedgerEntry
+import com.psyche.app.data.RecurringIntervalUnit
 import com.psyche.app.data.TransactionType
 import java.time.LocalDate
 import java.time.ZoneId
@@ -40,6 +41,8 @@ class DebtMathTest {
         rateBps: Int = 0,
         method: InterestMethod = InterestMethod.ZERO,
         termMonths: Int = 4,
+        intervalUnit: RecurringIntervalUnit = RecurringIntervalUnit.MONTH,
+        intervalCount: Int = 1,
     ) = DebtTerms(
         accountId = 2,
         originalPrincipalCents = principalCents,
@@ -50,6 +53,8 @@ class DebtMathTest {
         paymentsPerYear = 12,
         scheduleStartBalanceCents = principalCents,
         scheduleStartAt = firstDue,
+        intervalCount = intervalCount,
+        intervalUnit = intervalUnit,
     )
 
     private fun entry(
@@ -280,6 +285,112 @@ class DebtMathTest {
                 .toInstant()
                 .toEpochMilli(),
         )
+    }
+
+    @Test
+    fun `weekly installments land seven days apart`() {
+        val summary = DebtMath.summarize(
+            account = loan(type = AccountType.BNPL),
+            terms = terms(
+                method = InterestMethod.ZERO,
+                termMonths = 4,
+                intervalUnit = RecurringIntervalUnit.WEEK,
+            ),
+            entries = emptyList(),
+            today = today,
+            zone = zone,
+        )
+
+        assertThat(summary.installments).hasSize(4)
+        assertThat(summary.installments[0].dueAt).isEqualTo(firstDue)
+        val week = 7L * 24L * 60L * 60L * 1000L
+        assertThat(summary.installments[1].dueAt - summary.installments[0].dueAt).isEqualTo(week)
+        assertThat(summary.cadenceLabel).isEqualTo("Weekly")
+        assertThat(summary.installmentCents).isEqualTo(25_000)
+    }
+
+    @Test
+    fun `a custom cadence repeats every two weeks`() {
+        val summary = DebtMath.summarize(
+            account = loan(type = AccountType.BNPL),
+            terms = terms(
+                method = InterestMethod.ZERO,
+                termMonths = 3,
+                intervalUnit = RecurringIntervalUnit.WEEK,
+                intervalCount = 2,
+            ),
+            entries = emptyList(),
+            today = today,
+            zone = zone,
+        )
+
+        val twoWeeks = 14L * 24L * 60L * 60L * 1000L
+        assertThat(summary.installments[1].dueAt - summary.installments[0].dueAt).isEqualTo(twoWeeks)
+        assertThat(summary.cadenceLabel).isEqualTo("Every 2 weeks")
+        assertThat(summary.cadenceShortLabel).isEqualTo("2 WK")
+    }
+
+    @Test
+    fun `weekly reducing interest uses the weekly periodic rate`() {
+        val summary = DebtMath.summarize(
+            account = loan(),
+            terms = terms(
+                rateBps = 5_200,
+                method = InterestMethod.REDUCING,
+                termMonths = 4,
+                intervalUnit = RecurringIntervalUnit.WEEK,
+            ),
+            entries = emptyList(),
+            today = today,
+            zone = zone,
+        )
+
+        assertThat(summary.installments.first().interestCents).isEqualTo(1_000)
+        assertThat(summary.installments.map { it.principalCents }.sum()).isEqualTo(100_000)
+    }
+
+    @Test
+    fun `a receivable schedule marks a collection paid`() {
+        val receivable = loan(
+            type = AccountType.RECEIVABLE,
+            openingCents = 100_000,
+        )
+        val summary = DebtMath.summarize(
+            account = receivable,
+            terms = terms(
+                method = InterestMethod.ZERO,
+                termMonths = 4,
+                intervalUnit = RecurringIntervalUnit.WEEK,
+            ),
+            entries = listOf(
+                entry(
+                    type = TransactionType.TRANSFER,
+                    amountCents = 25_000,
+                    accountId = 2,
+                    transferAccountId = 1,
+                ),
+            ),
+            today = today,
+            zone = zone,
+        )
+
+        assertThat(summary.balanceCents).isEqualTo(75_000)
+        assertThat(summary.installments.first().status).isEqualTo(InstallmentStatus.PAID)
+        assertThat(summary.scheduleLabel).isEqualTo("1/4 COLLECTED")
+        assertThat(summary.isReceivable).isTrue()
+    }
+
+    @Test
+    fun `principal from payment inverts weekly zero interest`() {
+        val weekly = DebtMath.principalFromPayment(
+            monthlyPaymentCents = 1_000,
+            termMonths = 10,
+            annualRateBps = 0,
+            interestMethod = InterestMethod.ZERO,
+            intervalUnit = RecurringIntervalUnit.WEEK,
+        )
+
+        assertThat(weekly).isEqualTo(10_000)
     }
 
     @Test
