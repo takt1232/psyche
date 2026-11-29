@@ -20,7 +20,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -30,13 +35,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.psyche.app.data.TransactionType
+import com.psyche.app.ui.ActivityViewMode
 import com.psyche.app.ui.theme.LocalPsychePalette
 import com.psyche.app.ui.theme.PassType
 import com.psyche.app.util.ActivityRow
+import com.psyche.app.util.CalendarMath
 import com.psyche.app.util.Formats
 import com.psyche.app.util.Money
 import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
 
 @Composable
@@ -45,12 +53,34 @@ fun LiveActivitySection(
     today: LocalDate,
     onRowClick: (ActivityRow) -> Unit,
     onLogExpense: () -> Unit,
+    viewMode: ActivityViewMode,
+    onViewModeChange: (ActivityViewMode) -> Unit,
     modifier: Modifier = Modifier,
     limit: Int = 8,
     showDayInMeta: Boolean = false,
 ) {
     val palette = LocalPsychePalette.current
     val updated = rows.maxOfOrNull { it.entry.occurredAt }
+    val month = YearMonth.from(today)
+    val byDate = remember(rows) { CalendarMath.activityByDate(rows) }
+    var selectedEpochDay by rememberSaveable(month.toString()) { mutableStateOf<Long?>(null) }
+    val defaultDate = remember(rows, today, month) {
+        CalendarMath.defaultSelectedDate(rows, month, today)
+    }
+    val selectedDate = selectedEpochDay
+        ?.let(LocalDate::ofEpochDay)
+        ?.takeIf { YearMonth.from(it) == month }
+        ?: defaultDate
+    val newestId = rows.firstOrNull()?.entry?.id
+    var lastSeenNewestId by rememberSaveable { mutableStateOf<Long?>(null) }
+    LaunchedEffect(newestId) {
+        val newest = rows.firstOrNull() ?: return@LaunchedEffect
+        val seen = lastSeenNewestId
+        if (seen == null || newest.entry.id > seen) {
+            selectedEpochDay = CalendarMath.dateOf(newest.entry.occurredAt).toEpochDay()
+        }
+        lastSeenNewestId = newest.entry.id
+    }
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -62,6 +92,24 @@ fun LiveActivitySection(
                 color = palette.onGround,
                 modifier = Modifier.weight(1f),
             )
+            ActivityViewToggle(
+                mode = viewMode,
+                onChange = onViewModeChange,
+            )
+        }
+        Spacer(Modifier.height(7.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (viewMode == ActivityViewMode.CALENDAR) {
+                MonoText(
+                    text = Formats.monthYear(month),
+                    color = palette.muted,
+                    style = PassType.monoMicro.copy(letterSpacing = 0.8.sp),
+                )
+                Spacer(Modifier.weight(1f))
+            }
             MonoText(
                 text = updated?.let { "UPDATED ${Formats.time(it)}" } ?: "NO ENTRIES YET",
                 color = palette.faint,
@@ -69,43 +117,106 @@ fun LiveActivitySection(
             )
         }
         Spacer(Modifier.height(7.dp))
-        BoardColumnHeader()
-        Hairline(color = palette.boardLine)
-        if (rows.isEmpty()) {
-            Spacer(Modifier.height(10.dp))
-            EmptyPanel(
-                title = "No activity yet",
-                body = "Log the first expense. The pass reprints, the running net updates, and the new row stays lit until you notice it.",
-                actionLabel = "Log expense",
-                onAction = onLogExpense,
-            )
-        } else {
-            rows.take(limit).forEach { row ->
-                ActivityBoardRow(
-                    row = row,
-                    today = today,
-                    onClick = { onRowClick(row) },
-                    showDayInMeta = showDayInMeta,
+        if (viewMode == ActivityViewMode.LIST) {
+            BoardColumnHeader()
+            Hairline(color = palette.boardLine)
+            if (rows.isEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                EmptyPanel(
+                    title = "No activity yet",
+                    body = "Log the first expense. The pass reprints, the running net updates, and the new row stays lit until you notice it.",
+                    actionLabel = "Log expense",
+                    onAction = onLogExpense,
                 )
+            } else {
+                rows.take(limit).forEach { row ->
+                    ActivityBoardRow(
+                        row = row,
+                        today = today,
+                        onClick = { onRowClick(row) },
+                        showDayInMeta = showDayInMeta,
+                    )
+                }
+                if (rows.size > limit) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MonoText(
+                            text = "+${rows.size - limit} more this month",
+                            color = palette.faint,
+                            style = PassType.monoMicro,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        MonoText(
+                            text = "OPEN ACTIVITY",
+                            color = palette.muted,
+                            style = PassType.monoMicro.copy(letterSpacing = 0.9.sp),
+                        )
+                    }
+                }
             }
-            if (rows.size > limit) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    MonoText(
-                        text = "+${rows.size - limit} more this month",
-                        color = palette.faint,
-                        style = PassType.monoMicro,
+        } else {
+            ActivityCalendar(
+                month = month,
+                rows = rows,
+                today = today,
+                selectedDate = selectedDate,
+                onSelectDate = { selectedEpochDay = it.toEpochDay() },
+            )
+            Spacer(Modifier.height(10.dp))
+            if (rows.isEmpty()) {
+                EmptyPanel(
+                    title = "No activity yet",
+                    body = "Log the first expense. The pass reprints, the running net updates, and the new row stays lit until you notice it.",
+                    actionLabel = "Log expense",
+                    onAction = onLogExpense,
+                )
+            } else {
+                val dayRows = byDate[selectedDate].orEmpty()
+                if (dayRows.isEmpty()) {
+                    ActivityDayEmptyNote(
+                        date = selectedDate,
+                        today = today,
+                        onLogExpense = onLogExpense,
                     )
-                    Spacer(Modifier.weight(1f))
-                    MonoText(
-                        text = "OPEN ACTIVITY",
-                        color = palette.muted,
-                        style = PassType.monoMicro.copy(letterSpacing = 0.9.sp),
+                } else {
+                    ActivityDayHeader(
+                        date = selectedDate,
+                        today = today,
+                        daySpentCents = CalendarMath.daySpentCents(dayRows),
                     )
+                    BoardColumnHeader()
+                    Hairline(color = palette.boardLine)
+                    dayRows.take(limit).forEach { row ->
+                        ActivityBoardRow(
+                            row = row,
+                            today = today,
+                            onClick = { onRowClick(row) },
+                        )
+                    }
+                    if (dayRows.size > limit) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            MonoText(
+                                text = "+${dayRows.size - limit} more this day",
+                                color = palette.faint,
+                                style = PassType.monoMicro,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            MonoText(
+                                text = "OPEN ACTIVITY",
+                                color = palette.muted,
+                                style = PassType.monoMicro.copy(letterSpacing = 0.9.sp),
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -262,6 +262,7 @@ Barcode bars are a functional reference, not a decorative pattern: each bar is d
 ### Chips
 - **Style:** pill shape, 1dp outline, mono label. Selected fills amber with ink text; unselected stays transparent with a hairline border.
 - **State:** selected = filter/type/category choice; horizontal scroll for long lists. Never wrap chip rows on phone.
+- **View toggle:** a two-segment `LIST / CALENDAR` pill in the Live Activity header and the Activity filter row. The selected segment fills amber. The choice is shared by Home and Activity so the record stays in the same mode when moving between them.
 
 ### Cards / Containers
 - **Corner Style:** pass 16dp; sheets 22dp top; cards/panels 12–14dp; board is square.
@@ -287,7 +288,7 @@ Barcode bars are a functional reference, not a decorative pattern: each bar is d
 - **Bill Detail:** a sheet with the amount, next due, status, approximate monthly commitment, source account, category, last payment, and linked payment history. Actions are `PAY`, `Pay a different amount`, `Skip this cycle`, `Skip missed` when multiple cycles are overdue, edit, and archive. The undo banner removes the expense and restores the due date.
 - **Add Bill:** a sheet with name, amount, source account, category, note, and a frequency row of `WEEKLY / MONTHLY / YEARLY / CUSTOM`. Choosing `CUSTOM` swaps in a distinct interval panel reading `EVERY [n] [DAYS / WEEKS / MONTHS / YEARS]`. A date button sets the anchor and a mono preview shows the cadence and next date.
 - **Add Debt:** a situation-first sheet: **Already paying it**, **Already owe it**, **Buying it now**, or **Borrowed cash**. The in-progress path accepts the payment amount, number of payments, payment rhythm, payments made, first due date, and downpayment, and previews financed/paid/remaining before saving. The schedule rhythm row offers `DAILY / WEEKLY / MONTHLY / YEARLY / CUSTOM`, with `CUSTOM` reading `EVERY [n] [DAYS / WEEKS / MONTHS / YEARS]`. Receivables and informal debt can switch the plan on or off. An existing credit account can be selected as the tracking home so the same plan is not counted twice.
-- **Live Activity Board:** four-column table (TIME / DESCRIPTION / AMOUNT / NET), newest row amber with a NOW chip, older rows on the night row. The running net is the active-account position after each row. The board is the record; it never becomes a stack of cards.
+- **Live Activity Board:** four-column table (TIME / DESCRIPTION / AMOUNT / NET), newest row amber with a NOW chip, older rows on the night row. The running net is the active-account position after each row. The board is the record; it never becomes a stack of cards. A `LIST / CALENDAR` toggle swaps the table for a flat month grid: Monday-first weeks, 1dp hairlines, daily spending in each day cell, the selected day filled amber, and that day's rows beneath the grid. Home keeps the current month; Activity follows its month switcher. The grid is an overview, not a card stack.
 - **Stamp:** a 2dp-corner mono tag used for FIRST RUN, DEFAULT, DEBT-FREE, SHORT, category labels, and flow state. Outlined by default; filled only when the state is the amber attention state.
 - **Top Feedback Banner:** a floating in-app notice strip at the top of the app, with a slide/fade entrance, amber check tile, mono NOTICE label, message, and optional text action. It appears above app content and carries save, copy, one-tap, and undo confirmations.
 - **One-tap Widget:** a fixed dark 4×3 board with PSYCHE · ONE-TAP, the signed net position, a MONEY · OWED line, and four preset buttons in a 2×2 grid. Amber is limited to the brand and the button amounts; the net is white when non-negative and danger red when negative; labels stay white. A preset the source account cannot cover gets a danger-red panel, label, amount, and a footer warning; the tap explains the shortfall instead of logging.
@@ -300,6 +301,7 @@ Barcode bars are a functional reference, not a decorative pattern: each bar is d
 - **Do** preserve tabular figures, uppercase mono table labels, and 1dp hairlines.
 - **Do** show a real signed net position, including a true minus sign when total debt outweighs the money.
 - **Do** auto-size the pass amount and allow long board descriptions to ellipsize.
+- **Do** keep the calendar grid flat with hairlines and show exact amounts only in the selected day's rows.
 - **Do** keep every primary action at 48dp or more and every sheet scrollable above the IME.
 - **Do** treat card payments, debt principal payments, and goal contributions as net-neutral transfers; never present them as spending.
 - **Do** record interest as an expense and keep only principal in `OWED`; show future interest as a projection.

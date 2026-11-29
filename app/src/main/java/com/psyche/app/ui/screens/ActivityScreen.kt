@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -30,9 +31,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.psyche.app.data.TransactionType
 import com.psyche.app.ui.ActivityMonthView
+import com.psyche.app.ui.ActivityViewMode
 import com.psyche.app.ui.FinanceUiState
 import com.psyche.app.ui.components.ActivityBoardRow
+import com.psyche.app.ui.components.ActivityCalendar
+import com.psyche.app.ui.components.ActivityDayEmptyNote
 import com.psyche.app.ui.components.ActivityDayHeader
+import com.psyche.app.ui.components.ActivityViewToggle
 import com.psyche.app.ui.components.AppTopBar
 import com.psyche.app.ui.components.BoardColumnHeader
 import com.psyche.app.ui.components.ChoiceChip
@@ -46,9 +51,12 @@ import com.psyche.app.ui.components.groupByLocalDate
 import com.psyche.app.ui.theme.LocalPsychePalette
 import com.psyche.app.ui.theme.PassType
 import com.psyche.app.util.ActivityRow
+import com.psyche.app.util.CalendarMath
 import com.psyche.app.util.Formats
 import com.psyche.app.util.Money
 import com.psyche.app.util.PositionSummary
+import java.time.LocalDate
+import java.time.YearMonth
 
 private enum class ActivityFilter(val label: String) {
     ALL("All"),
@@ -66,12 +74,26 @@ fun ActivityScreen(
     onNextMonth: () -> Unit,
     onResetMonth: () -> Unit,
     onCapture: () -> Unit,
+    viewMode: ActivityViewMode,
+    onViewModeChange: (ActivityViewMode) -> Unit,
 ) {
     val palette = LocalPsychePalette.current
     val view = state.activity
+    val month = view?.month ?: state.activityMonth
+    val allRows = view?.rows.orEmpty()
+    val byDate = remember(allRows) { CalendarMath.activityByDate(allRows) }
+    var selectedEpochDay by rememberSaveable(month.toString()) { mutableStateOf<Long?>(null) }
+    val defaultDate = remember(allRows, state.today, month) {
+        CalendarMath.defaultSelectedDate(allRows, month, state.today)
+    }
+    val selectedDate = selectedEpochDay
+        ?.let(LocalDate::ofEpochDay)
+        ?.takeIf { YearMonth.from(it) == month }
+        ?: defaultDate
+    val selectedRows = byDate[selectedDate].orEmpty()
     var filterName by rememberSaveable { mutableStateOf(ActivityFilter.ALL.name) }
     val filter = ActivityFilter.valueOf(filterName)
-    val filtered = view?.rows.orEmpty().filter { row ->
+    val filtered = allRows.filter { row ->
         when (filter) {
             ActivityFilter.ALL -> true
             ActivityFilter.EXPENSE -> row.entry.type == TransactionType.EXPENSE
@@ -121,46 +143,113 @@ fun ActivityScreen(
                 }
                 Spacer(Modifier.height(14.dp))
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ActivityFilter.entries.forEach { option ->
-                        ChoiceChip(
-                            label = option.label,
-                            selected = option == filter,
-                            onClick = { filterName = option.name },
+                    if (viewMode == ActivityViewMode.LIST) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ActivityFilter.entries.forEach { option ->
+                                ChoiceChip(
+                                    label = option.label,
+                                    selected = option == filter,
+                                    onClick = { filterName = option.name },
+                                )
+                            }
+                        }
+                    } else {
+                        MonoText(
+                            text = "MONTH AT A GLANCE",
+                            color = palette.faint,
+                            style = PassType.monoMicro.copy(letterSpacing = 0.9.sp),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    ActivityViewToggle(
+                        mode = viewMode,
+                        onChange = onViewModeChange,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                if (viewMode == ActivityViewMode.LIST) {
+                    BoardColumnHeader()
+                    Hairline(color = palette.boardLine)
+                }
+            }
+            if (viewMode == ActivityViewMode.CALENDAR) {
+                item {
+                    ActivityCalendar(
+                        month = month,
+                        rows = allRows,
+                        today = state.today,
+                        selectedDate = selectedDate,
+                        onSelectDate = { selectedEpochDay = it.toEpochDay() },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    if (allRows.isEmpty()) {
+                        EmptyPanel(
+                            title = "This month is quiet",
+                            body = "Log an expense or income and it joins the calendar, with each day's spending on the grid.",
+                            actionLabel = "Log expense",
+                            onAction = onCapture,
+                        )
+                    } else if (selectedRows.isEmpty()) {
+                        ActivityDayEmptyNote(
+                            date = selectedDate,
+                            today = state.today,
+                            onLogExpense = onCapture,
+                        )
+                    } else {
+                        ActivityDayHeader(
+                            date = selectedDate,
+                            today = state.today,
+                            daySpentCents = CalendarMath.daySpentCents(selectedRows),
+                        )
+                        BoardColumnHeader()
+                        Hairline(color = palette.boardLine)
+                    }
+                }
+                if (allRows.isNotEmpty() && selectedRows.isNotEmpty()) {
+                    items(
+                        selectedRows.size,
+                        key = { index -> "calendar-entry-${selectedRows[index].entry.id}" },
+                    ) { index ->
+                        val row = selectedRows[index]
+                        ActivityBoardRow(
+                            row = row,
+                            today = state.today,
+                            onClick = { onOpenEntry(row) },
                         )
                     }
                 }
-                Spacer(Modifier.height(16.dp))
-                BoardColumnHeader()
-                Hairline(color = palette.boardLine)
-            }
-            if (filtered.isEmpty()) {
+            } else if (filtered.isEmpty()) {
                 item {
                     Spacer(Modifier.height(18.dp))
                     EmptyPanel(
                         title = when {
-                            view?.rows.isNullOrEmpty() -> "This month is quiet"
+                            allRows.isEmpty() -> "This month is quiet"
                             filter != ActivityFilter.ALL -> "Nothing matches this filter"
                             else -> "No activity"
                         },
                         body = when {
-                            view == null || view.rows.isEmpty() ->
+                            allRows.isEmpty() ->
                                 "Log an expense or income and it joins the board here, with the running net after each row."
                             filter != ActivityFilter.ALL ->
                                 "Switch back to All to see the rest of the month."
                             else -> "No entries in this month."
                         },
-                        actionLabel = if (filter != ActivityFilter.ALL) {
+                        actionLabel = if (allRows.isNotEmpty() && filter != ActivityFilter.ALL) {
                             "Show all"
                         } else {
                             "Log expense"
                         },
                         onAction = {
-                            if (filter != ActivityFilter.ALL) {
+                            if (allRows.isNotEmpty() && filter != ActivityFilter.ALL) {
                                 filterName = ActivityFilter.ALL.name
                             } else {
                                 onCapture()
@@ -174,14 +263,7 @@ fun ActivityScreen(
                         ActivityDayHeader(
                             date = date,
                             today = state.today,
-                            daySpentCents = rows.sumOf { row ->
-                                when (row.entry.type) {
-                                    TransactionType.EXPENSE -> row.entry.amountCents
-                                    TransactionType.TRANSFER -> row.entry.interestCents
-                                    TransactionType.INCOME -> 0L
-                                    TransactionType.ADJUSTMENT -> 0L
-                                }
-                            },
+                            daySpentCents = CalendarMath.daySpentCents(rows),
                         )
                     }
                     items(rows.size, key = { index -> "entry-${rows[index].entry.id}" }) { index ->

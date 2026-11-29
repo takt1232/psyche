@@ -133,6 +133,8 @@ fun PsycheApp(
     var visibleFeedback by remember { mutableStateOf<UiEvent?>(null) }
     var tabName by rememberSaveable { mutableStateOf(MainTab.HOME.name) }
     val tab = MainTab.valueOf(tabName)
+    var activityViewName by rememberSaveable { mutableStateOf(ActivityViewMode.LIST.name) }
+    val activityView = ActivityViewMode.valueOf(activityViewName)
     var overlay by remember { mutableStateOf<Overlay?>(null) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -310,6 +312,8 @@ fun PsycheApp(
                 onEditAccount = { overlay = Overlay.AccountEditor(it.id) },
                 onAccounts = { tabName = MainTab.ACCOUNTS.name },
                 onActivity = { tabName = MainTab.ACTIVITY.name },
+                activityView = activityView,
+                onActivityViewChange = { activityViewName = it.name },
                 onBills = { tabName = MainTab.BILLS.name },
                 onOpenBill = { overlay = Overlay.BillDetail(it.id) },
                 onPayBill = { summary ->
@@ -330,6 +334,8 @@ fun PsycheApp(
                 onNextMonth = { viewModel.shiftActivityMonth(1) },
                 onResetMonth = viewModel::resetActivityMonth,
                 onCapture = { overlay = Overlay.Capture },
+                viewMode = activityView,
+                onViewModeChange = { activityViewName = it.name },
             )
 
             MainTab.BILLS -> BillsScreen(

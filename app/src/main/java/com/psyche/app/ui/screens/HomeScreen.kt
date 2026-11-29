@@ -32,6 +32,7 @@ import com.psyche.app.data.Account
 import com.psyche.app.data.QuickTransaction
 import com.psyche.app.data.RecurringPayment
 import com.psyche.app.data.TransactionType
+import com.psyche.app.ui.ActivityViewMode
 import com.psyche.app.ui.FinanceUiState
 import com.psyche.app.ui.components.AppTopBar
 import com.psyche.app.ui.components.BalancePassCard
@@ -67,6 +68,8 @@ fun HomeScreen(
     onEditAccount: (Account) -> Unit,
     onAccounts: () -> Unit,
     onActivity: () -> Unit,
+    activityView: ActivityViewMode,
+    onActivityViewChange: (ActivityViewMode) -> Unit,
     onBills: () -> Unit,
     onOpenBill: (RecurringPayment) -> Unit,
     onPayBill: (RecurringSummary) -> Unit,
@@ -151,6 +154,8 @@ fun HomeScreen(
                     today = state.today,
                     onRowClick = onOpenEntry,
                     onLogExpense = onCapture,
+                    viewMode = activityView,
+                    onViewModeChange = onActivityViewChange,
                     showDayInMeta = true,
                 )
             }
