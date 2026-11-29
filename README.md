@@ -63,6 +63,9 @@ and no analytics or cloud backup.
   allocation.
 - System, light, or dark appearance in Settings; text size follows Android.
 - Room persistence on the phone.
+- Export everything for a chosen date range as one JSON file from
+  Settings → **Data & privacy**; the content stays JSON even if the file is
+  renamed.
 
 The old journaling scaffold, in-memory repository, and budget/cap feature have
 been removed.
@@ -267,6 +270,12 @@ Widget taps log immediately; the FAB remains the fallback capture path.
 - Database: `psyche-finance.db` in the app's private storage.
 - No `INTERNET` permission.
 - `android:allowBackup="false"` so the ledger is not sent to cloud backup.
+- **Export data** builds one JSON document for an inclusive date range and
+  hands it to the system file picker. Ledger entries, work shifts, salary
+  receipts, and revisions are filtered to the range; accounts, categories,
+  goals, bills, debt terms, one-tap actions, settings, and computed opening and
+  closing balances are included in full so the file is self-contained. Nothing
+  is uploaded, and the content is always JSON regardless of the chosen name.
 - Uninstalling or clearing app data removes the ledger permanently.
 - The widget is a launcher surface only. It reads the local Room ledger and logs
   through a manifest broadcast receiver; it does not add network access.
@@ -298,6 +307,8 @@ app/src/main/java/com/psyche/app/
 │   ├── WorkDao.kt
 │   ├── WorkEntities.kt
 │   └── WorkModels.kt
+├── export/
+│   └── FinanceExport.kt
 ├── widget/
 │   ├── QuickActionReceiver.kt
 │   ├── QuickTransactionWidget.kt

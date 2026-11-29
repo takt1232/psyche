@@ -61,6 +61,7 @@ import com.psyche.app.ui.sheets.ContributionSheet
 import com.psyche.app.ui.sheets.DebtEditorSheet
 import com.psyche.app.ui.sheets.DebtPaymentSheet
 import com.psyche.app.ui.sheets.EntryDetailSheet
+import com.psyche.app.ui.sheets.ExportSheet
 import com.psyche.app.ui.sheets.GoalEditorSheet
 import com.psyche.app.ui.sheets.GoalReleaseSheet
 import com.psyche.app.ui.sheets.LedgerChangesSheet
@@ -88,6 +89,7 @@ private sealed interface Overlay {
     data object Transfer : Overlay
     data object Categories : Overlay
     data object LedgerChanges : Overlay
+    data object Export : Overlay
     data class AccountEditor(
         val accountId: Long?,
         val initialType: AccountType? = null,
@@ -440,8 +442,15 @@ fun PsycheApp(
             onManageQuickActions = { overlay = Overlay.QuickActions },
             onManageCategories = { overlay = Overlay.Categories },
             onAddWidget = ::addWidget,
+            onExport = { overlay = Overlay.Export },
             onLedgerChanges = { overlay = Overlay.LedgerChanges },
             onDismiss = { overlay = null },
+        )
+
+        Overlay.Export -> ExportSheet(
+            viewModel = viewModel,
+            state = state,
+            onDismiss = { overlay = Overlay.Settings },
         )
 
         Overlay.LedgerChanges -> LedgerChangesSheet(

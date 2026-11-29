@@ -2314,6 +2314,7 @@ fun SettingsSheet(
     onManageQuickActions: () -> Unit,
     onManageCategories: () -> Unit,
     onAddWidget: () -> Unit,
+    onExport: () -> Unit,
     onLedgerChanges: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -2581,6 +2582,18 @@ fun SettingsSheet(
             text = "The ledger is a Room database on this phone. No network permission, no analytics, no account, and no cloud backup.",
             style = MaterialTheme.typography.bodySmall,
             color = palette.muted,
+        )
+        Spacer(Modifier.height(10.dp))
+        SecondaryAction(
+            text = "Export data \u00B7 JSON",
+            onClick = onExport,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Pick a date range and save everything as one JSON file for an LLM or your own records.",
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.faint,
         )
         Spacer(Modifier.height(10.dp))
         SecondaryAction(

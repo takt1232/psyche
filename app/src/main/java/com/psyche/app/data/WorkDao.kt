@@ -16,6 +16,12 @@ abstract class WorkDao {
     @Query("SELECT * FROM work_payouts ORDER BY paidAt DESC, id DESC")
     abstract fun observeWorkPayouts(): Flow<List<WorkPayoutEntity>>
 
+    @Query("SELECT * FROM work_entries")
+    abstract suspend fun allWorkEntries(): List<WorkEntryEntity>
+
+    @Query("SELECT * FROM work_payouts")
+    abstract suspend fun allWorkPayouts(): List<WorkPayoutEntity>
+
     @Query(
         "SELECT * FROM work_entries WHERE payoutId IS NULL AND startAt <= :cutoff " +
             "ORDER BY startAt ASC, id ASC",

@@ -36,6 +36,9 @@ abstract class FinanceDao {
     @Query("SELECT * FROM app_settings")
     abstract fun observeSettings(): Flow<List<SettingEntity>>
 
+    @Query("SELECT * FROM app_settings")
+    abstract suspend fun allSettings(): List<SettingEntity>
+
     @Query("SELECT * FROM accounts")
     abstract suspend fun allAccounts(): List<AccountEntity>
 
@@ -62,6 +65,9 @@ abstract class FinanceDao {
 
     @Query("SELECT * FROM debt_terms")
     abstract suspend fun allDebtTerms(): List<DebtTermsEntity>
+
+    @Query("SELECT * FROM entry_revisions ORDER BY changedAt ASC, id ASC")
+    abstract suspend fun allRevisions(): List<EntryRevisionEntity>
 
     @Query("SELECT * FROM debt_terms WHERE accountId = :accountId")
     abstract suspend fun debtTermsFor(accountId: Long): DebtTermsEntity?

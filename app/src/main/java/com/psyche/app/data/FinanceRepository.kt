@@ -2,6 +2,8 @@ package com.psyche.app.data
 
 import androidx.room.RoomDatabase
 import androidx.room.withTransaction
+import com.psyche.app.export.ExportRange
+import com.psyche.app.export.FinanceExport
 import com.psyche.app.util.AccountBalance
 import com.psyche.app.util.DebtMath
 import com.psyche.app.util.LedgerMath
@@ -10,6 +12,7 @@ import com.psyche.app.util.Money
 import com.psyche.app.util.RecurringMath
 import com.psyche.app.util.WorkMath
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -1051,6 +1054,37 @@ class FinanceRepository(
 
     suspend fun recentRevisions(limit: Int = 50): List<EntryRevision> =
         dao.recentRevisions(limit.coerceIn(1, 200)).map { it.toDomain() }
+
+    /**
+     * Produces the complete, LLM-friendly JSON export for [from]..[to].
+     * Dated rows are filtered; definitions and settings are included in full.
+     */
+    suspend fun exportJson(
+        from: LocalDate,
+        to: LocalDate,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): String = inTransaction {
+        val work = workDao
+        FinanceExport.build(
+            snapshot = FinanceSnapshot(
+                accounts = dao.allAccounts().map { it.toDomain() },
+                categories = dao.allCategories().map { it.toDomain() },
+                entries = dao.allEntries().map { it.toDomain() },
+                goals = dao.allGoals().map { it.toDomain() },
+                quickTransactions = dao.allQuickTransactions().map { it.toDomain() },
+                recurringPayments = dao.allRecurringPayments().map { it.toDomain() },
+                debtTerms = dao.allDebtTerms().map { it.toDomain() },
+                settings = FinanceSettings.from(
+                    dao.allSettings().associate { it.key to it.value },
+                ),
+                workEntries = work?.allWorkEntries()?.map { it.toDomain() }.orEmpty(),
+                workPayouts = work?.allWorkPayouts()?.map { it.toDomain() }.orEmpty(),
+            ),
+            revisions = dao.allRevisions().map { it.toDomain() },
+            range = ExportRange(from, to, zone),
+            generatedAt = now(),
+        )
+    }
 
     private fun revisionEntity(
         entryId: Long,

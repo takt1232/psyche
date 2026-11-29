@@ -21,12 +21,14 @@ import com.psyche.app.data.ThemeMode
 import com.psyche.app.data.TransactionType
 import com.psyche.app.data.WorkEntry
 import com.psyche.app.data.WorkSalaryResult
+import com.psyche.app.export.ExportRange
 import com.psyche.app.util.Money
 import com.psyche.app.util.PositionSummary
 import java.time.Clock
 import java.time.Duration
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -316,6 +318,15 @@ class FinanceViewModel(
 
     suspend fun recentRevisions(limit: Int = 50) = runCatching {
         repository.recentRevisions(limit)
+    }
+
+    suspend fun buildExport(from: LocalDate, to: LocalDate): Result<ExportDocument> = runCatching {
+        val zone = ZoneId.systemDefault()
+        val range = ExportRange(from, to, zone)
+        ExportDocument(
+            fileName = range.suggestedFileName(),
+            json = repository.exportJson(from, to, zone),
+        )
     }
 
     fun handleFollowUp(followUp: SnackbarFollowUp) {
@@ -717,3 +728,9 @@ class FinanceViewModel(
         }
     }
 }
+
+/** A generated export ready to be written to the file the owner picks. */
+data class ExportDocument(
+    val fileName: String,
+    val json: String,
+)
