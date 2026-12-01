@@ -11,9 +11,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -24,8 +26,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.psyche.app.export.ExportRange
@@ -77,10 +83,10 @@ fun ExportSheet(
     // database load still resolves to the right defaults.
     var fromDay by rememberSaveable { mutableStateOf<Long?>(null) }
     var toDay by rememberSaveable { mutableStateOf<Long?>(null) }
-    var building by remember { mutableStateOf(false) }
-    var writing by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<ExportStatus>(ExportStatus.Idle) }
     var pendingJson by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var pendingFileName by remember { mutableStateOf<String?>(null) }
+    var pendingRows by remember { mutableStateOf(0) }
 
     val from = fromDay?.let(LocalDate::ofEpochDay) ?: earliestLocal ?: state.today
     val to = toDay?.let(LocalDate::ofEpochDay) ?: state.today
@@ -95,15 +101,36 @@ fun ExportSheet(
         } ?: 0
     }
 
+    val busy = status is ExportStatus.Building ||
+        status is ExportStatus.ChoosingFile ||
+        status is ExportStatus.Writing
+    val error = (status as? ExportStatus.Failed)?.message
+    val progressLabel = when (status) {
+        ExportStatus.Building -> "READING LEDGER AND BUILDING JSON\u2026"
+        ExportStatus.ChoosingFile -> "WAITING FOR A SAVE LOCATION\u2026"
+        ExportStatus.Writing -> "WRITING EXPORT\u2026"
+        else -> null
+    }
+
     val writeLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
         val payload = pendingJson
+        val fileName = pendingFileName
+        val rows = pendingRows
         pendingJson = null
-        if (uri == null || payload == null) {
-            writing = false
+        pendingFileName = null
+        if (uri == null) {
+            status = ExportStatus.Idle
+            viewModel.notify(ExportFeedback.cancelledMessage())
             return@rememberLauncherForActivityResult
         }
+        if (payload == null) {
+            status = ExportStatus.Failed("The export expired before it could be saved. Please try again.")
+            viewModel.notify(ExportFeedback.failedMessage("the export expired before it could be saved"))
+            return@rememberLauncherForActivityResult
+        }
+        status = ExportStatus.Writing
         scope.launch {
             val failure = runCatching {
                 withContext(Dispatchers.IO) {
@@ -114,31 +141,54 @@ fun ExportSheet(
                     }
                 }
             }.exceptionOrNull()
-            writing = false
             if (failure == null) {
-                viewModel.notify("Export saved as JSON")
+                val bytes = payload.toByteArray(Charsets.UTF_8).size
+                status = ExportStatus.Saved
+                viewModel.notify(
+                    ExportFeedback.savedMessage(
+                        fileName = fileName ?: "export.json",
+                        bytes = bytes,
+                        rows = rows,
+                    ),
+                )
                 onDismiss()
             } else {
-                error = failure.message ?: "The export could not be written."
+                val detail = failure.message?.trim()?.takeIf { it.isNotEmpty() }
+                status = ExportStatus.Failed(
+                    if (detail == null) {
+                        "The file could not be saved."
+                    } else {
+                        "The file could not be saved. $detail"
+                    },
+                )
+                viewModel.notify(ExportFeedback.failedMessage(detail ?: "the file could not be saved"))
             }
         }
     }
 
     fun export() {
-        if (!valid || building || writing) return
-        error = null
+        if (!valid || busy) return
+        status = ExportStatus.Building
         scope.launch {
-            building = true
             viewModel.buildExport(from, to)
                 .onSuccess { document ->
                     pendingJson = document.json
-                    writing = true
+                    pendingFileName = document.fileName
+                    pendingRows = entryCount
+                    status = ExportStatus.ChoosingFile
                     writeLauncher.launch(document.fileName)
                 }
                 .onFailure { failure ->
-                    error = failure.message ?: "The export could not be built."
+                    val detail = failure.message?.trim()?.takeIf { it.isNotEmpty() }
+                    status = ExportStatus.Failed(
+                        if (detail == null) {
+                            "The export could not be built."
+                        } else {
+                            "The export could not be built. $detail"
+                        },
+                    )
+                    viewModel.notify(ExportFeedback.failedMessage(detail ?: "the export could not be built"))
                 }
-            building = false
         }
     }
 
@@ -259,18 +309,43 @@ fun ExportSheet(
                 text = message,
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.accentText,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
+        }
+
+        progressLabel?.let { label ->
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CircularProgressIndicator(
+                    color = palette.accentText,
+                    trackColor = palette.boardLine,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp),
+                )
+                MonoText(
+                    text = label,
+                    color = palette.muted,
+                    style = PassType.monoMicro.copy(fontSize = 7.sp, letterSpacing = 1.sp),
+                )
+            }
         }
 
         Spacer(Modifier.height(18.dp))
         PrimaryAction(
-            text = when {
-                building -> "Building export\u2026"
-                writing -> "Choose a file\u2026"
+            text = when (status) {
+                ExportStatus.Building -> "Building export\u2026"
+                ExportStatus.ChoosingFile -> "Choose a file\u2026"
+                ExportStatus.Writing -> "Writing export\u2026"
                 else -> "Export JSON"
             },
             onClick = ::export,
-            enabled = valid && !building && !writing,
+            enabled = valid && !busy,
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))
@@ -280,6 +355,16 @@ fun ExportSheet(
             style = PassType.monoMicro.copy(fontSize = 7.sp, letterSpacing = 1.sp),
         )
     }
+}
+
+/** Where the export flow currently is, so the sheet can show progress and outcomes. */
+private sealed interface ExportStatus {
+    data object Idle : ExportStatus
+    data object Building : ExportStatus
+    data object ChoosingFile : ExportStatus
+    data object Writing : ExportStatus
+    data object Saved : ExportStatus
+    data class Failed(val message: String) : ExportStatus
 }
 
 @Composable
